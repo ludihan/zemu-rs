@@ -430,25 +430,26 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Classic compact 9x10 warm-shaded retro dart pointer with high contrast against the blue UI.
+    /// Sleek 8x11 warm-shaded retro arrowhead pointer with smooth 2:1 tapered base.
     pub fn draw_cursor(&mut self, mx: i32, my: i32) {
-        const CURSOR: [&str; 10] = [
-            "X........",
-            "XX.......",
-            "XHX......",
-            "XHMX.....",
-            "XHMMX....",
-            "XHMMDX...",
-            "XHMMMDX..",
-            "XHMMMDXXX",
-            "XHMXXX...",
-            "XX.......",
+        const CURSOR: [&str; 11] = [
+            "X.......",
+            "XX......",
+            "XHX.....",
+            "XHHX....",
+            "XHMMX...",
+            "XHMMDX..",
+            "XHMMMDX.",
+            "XHMMMDDX",
+            "XHMMDXX.",
+            "XHMXX...",
+            "XX......",
         ];
         if self.shadow {
             for (ry, row) in CURSOR.iter().enumerate() {
                 for (rx, ch) in row.chars().enumerate() {
                     if ch != '.' {
-                        self.blend_pixel(mx + rx as i32 + 1, my + ry as i32 + 1, 0x0000_0000, 96);
+                        self.blend_pixel(mx + rx as i32 + 1, my + ry as i32 + 1, 0x0000_0000, 92);
                     }
                 }
             }
@@ -458,10 +459,10 @@ impl<'a> Canvas<'a> {
                 let px = mx + rx as i32;
                 let py = my + ry as i32;
                 match ch {
-                    'X' => self.put_pixel(px, py, 0x001C_080A),
-                    'H' => self.put_pixel(px, py, 0x00FF_F2DC),
-                    'M' => self.put_pixel(px, py, 0x00FF_A470),
-                    'D' => self.put_pixel(px, py, 0x00DC_5444),
+                    'X' => self.put_pixel(px, py, 0x0024_0C10),
+                    'H' => self.put_pixel(px, py, 0x00FF_F4E0),
+                    'M' => self.put_pixel(px, py, 0x00FF_A876),
+                    'D' => self.put_pixel(px, py, 0x00E0_5848),
                     _ => {}
                 }
             }
