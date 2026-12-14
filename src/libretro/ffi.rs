@@ -63,6 +63,7 @@ pub struct SystemInfoOwned {
     pub version: String,
     pub valid_extensions: Vec<String>,
     pub need_fullpath: bool,
+    pub block_extract: bool,
 }
 
 pub struct RawCoreOption {
@@ -500,6 +501,7 @@ impl RawCoreApi {
             version,
             valid_extensions,
             need_fullpath: raw.need_fullpath,
+            block_extract: raw.block_extract,
         }
     }
 

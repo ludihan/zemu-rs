@@ -1,9 +1,11 @@
 use super::ffi::{self, RawCoreApi, RawCoreOption};
 use super::sys::*;
+use crate::config::default_data_dir;
 use crate::input::CoreInputSnapshot;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -23,6 +25,7 @@ pub struct CoreInfo {
     pub version: String,
     pub valid_extensions: Vec<String>,
     pub need_fullpath: bool,
+    pub block_extract: bool,
     pub fps: f64,
     pub sample_rate: f64,
     pub base_width: u32,
@@ -50,6 +53,7 @@ struct CallbackState {
     system_dir: CString,
     save_dir: CString,
     core_path: CString,
+    core_name_slug: String,
     options: Vec<CoreOption>,
     option_cstrings: HashMap<String, CString>,
     options_updated: bool,
@@ -79,6 +83,7 @@ impl Default for CallbackState {
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
             core_path: CString::new("").unwrap(),
+            core_name_slug: String::new(),
             options: Vec::new(),
             option_cstrings: HashMap::new(),
             options_updated: false,
@@ -96,10 +101,51 @@ impl Default for CallbackState {
 }
 
 impl CallbackState {
+    fn core_options_path(slug: &str) -> PathBuf {
+        default_data_dir()
+            .join("core_options")
+            .join(format!("{}.toml", slug))
+    }
+
+    fn load_saved_options(slug: &str) -> BTreeMap<String, String> {
+        if slug.is_empty() {
+            return BTreeMap::new();
+        }
+        fs::read_to_string(Self::core_options_path(slug))
+            .ok()
+            .and_then(|s| toml::from_str::<BTreeMap<String, String>>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_current_options(&self) {
+        if self.core_name_slug.is_empty() || self.options.is_empty() {
+            return;
+        }
+        let mut map = BTreeMap::new();
+        for opt in &self.options {
+            if let Some(val) = opt.values.get(opt.selected) {
+                map.insert(opt.key.clone(), val.clone());
+            }
+        }
+        let path = Self::core_options_path(&self.core_name_slug);
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(s) = toml::to_string_pretty(&map) {
+            let _ = fs::write(path, s);
+        }
+    }
+
     fn install_options(&mut self, parsed: Vec<RawCoreOption>) {
+        let saved = Self::load_saved_options(&self.core_name_slug);
         self.options.clear();
         self.option_cstrings.clear();
-        for opt in parsed {
+        for mut opt in parsed {
+            if let Some(saved_val) = saved.get(&opt.key) {
+                if let Some(pos) = opt.values.iter().position(|v| v == saved_val) {
+                    opt.selected = pos;
+                }
+            }
             if let Some(val) = opt.values.get(opt.selected) {
                 if let Ok(cstr) = CString::new(val.as_str()) {
                     self.option_cstrings.insert(opt.key.clone(), cstr);
@@ -513,6 +559,19 @@ impl LibretroCore {
     ) -> Result<Self, String> {
         let mut api = RawCoreApi::open(core_path)?;
 
+        let fallback_name = core_path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let sys_info = api.system_info(&fallback_name);
+
+        let slug: String = sys_info
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+            .collect();
+
         // Reset shared callback state
         if let Ok(mut st) = cb_state().lock() {
             *st = CallbackState::default();
@@ -522,14 +581,8 @@ impl LibretroCore {
                 .unwrap_or_else(|_| CString::new(".").unwrap());
             st.core_path = CString::new(core_path.to_string_lossy().as_ref())
                 .unwrap_or_else(|_| CString::new("").unwrap());
+            st.core_name_slug = slug;
         }
-
-        let fallback_name = core_path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let sys_info = api.system_info(&fallback_name);
 
         api.set_callbacks_and_init(
             cb_environment,
@@ -546,6 +599,7 @@ impl LibretroCore {
             version: sys_info.version,
             valid_extensions: sys_info.valid_extensions,
             need_fullpath: sys_info.need_fullpath,
+            block_extract: sys_info.block_extract,
             fps: 60.0,
             sample_rate: 44100.0,
             base_width: 256,
@@ -590,18 +644,87 @@ impl LibretroCore {
         }
     }
 
+    /// Extract the first matching ROM from a `.zip` archive when a core doesn't natively handle `.zip`.
+    fn maybe_extract_zip(&self, rom_path: &Path) -> Result<Option<(PathBuf, Vec<u8>)>, String> {
+        let is_zip = rom_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+        if !is_zip || self.info.block_extract || self.info.valid_extensions.iter().any(|e| e == "zip") {
+            return Ok(None);
+        }
+        let file = fs::File::open(rom_path).map_err(|e| format!("OPEN ZIP FAILED: {}", e))?;
+        let mut archive =
+            zip::ZipArchive::new(file).map_err(|e| format!("INVALID ZIP ARCHIVE: {}", e))?;
+
+        let mut chosen_idx: Option<usize> = None;
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index(i) {
+                if entry.is_dir() {
+                    continue;
+                }
+                let name = entry.name().to_lowercase();
+                let ext = Path::new(&name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("");
+                if self.info.valid_extensions.is_empty()
+                    || self.info.valid_extensions.iter().any(|v| v == ext)
+                {
+                    chosen_idx = Some(i);
+                    break;
+                }
+                if chosen_idx.is_none() {
+                    chosen_idx = Some(i);
+                }
+            }
+        }
+        let idx = chosen_idx.ok_or_else(|| "ZIP CONTAINS NO ROM".to_string())?;
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| format!("ZIP ENTRY ERR: {}", e))?;
+        let inner_name = Path::new(entry.name())
+            .file_name()
+            .map(|s| s.to_os_string())
+            .unwrap_or_else(|| "rom.bin".into());
+        let mut bytes = Vec::new();
+        entry
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("ZIP EXTRACT ERR: {}", e))?;
+
+        let extract_dir = self.save_dir.join(".extracted");
+        let extracted_path = extract_dir.join(inner_name);
+        if self.info.need_fullpath {
+            let _ = fs::create_dir_all(&extract_dir);
+            fs::write(&extracted_path, &bytes)
+                .map_err(|e| format!("WRITE EXTRACTED ROM ERR: {}", e))?;
+        }
+        Ok(Some((extracted_path, bytes)))
+    }
+
     pub fn load_game(&mut self, rom_path: &Path) -> Result<(), String> {
         if self.game_loaded {
             self.unload_game();
         }
-        let path_cstr = CString::new(rom_path.to_string_lossy().as_ref())
-            .map_err(|_| "INVALID ROM PATH".to_string())?;
 
-        let rom_bytes = if self.info.need_fullpath {
-            None
+        let extracted = self.maybe_extract_zip(rom_path)?;
+        let (effective_path, rom_bytes) = if let Some((ep, bytes)) = extracted {
+            if self.info.need_fullpath {
+                (ep, None)
+            } else {
+                (ep, Some(bytes))
+            }
+        } else if self.info.need_fullpath {
+            (rom_path.to_path_buf(), None)
         } else {
-            Some(fs::read(rom_path).map_err(|e| format!("READ ROM FAILED: {}", e))?)
+            (
+                rom_path.to_path_buf(),
+                Some(fs::read(rom_path).map_err(|e| format!("READ ROM FAILED: {}", e))?),
+            )
         };
+
+        let path_cstr = CString::new(effective_path.to_string_lossy().as_ref())
+            .map_err(|_| "INVALID ROM PATH".to_string())?;
 
         if !self.api.load_game(&path_cstr, rom_bytes.as_deref()) {
             return Err("CORE REJECTED ROM FILE".into());
@@ -613,6 +736,7 @@ impl LibretroCore {
         self.game_path = Some(rom_path.to_path_buf());
         self.cheats.clear();
         self.load_sram();
+        self.load_cheats_file();
         Ok(())
     }
 
@@ -730,6 +854,7 @@ impl LibretroCore {
                         st.option_cstrings.insert(key, cstr);
                     }
                     st.options_updated = true;
+                    st.save_current_options();
                 }
             }
         }
@@ -822,6 +947,45 @@ impl LibretroCore {
         }
     }
 
+    pub fn cheat_path(&self) -> Option<PathBuf> {
+        self.rom_stem()
+            .map(|stem| self.save_dir.join(format!("{}.cht", stem)))
+    }
+
+    pub fn save_cheats_file(&self) {
+        let Some(path) = self.cheat_path() else {
+            return;
+        };
+        let _ = fs::create_dir_all(&self.save_dir);
+        let mut out = String::new();
+        for c in &self.cheats {
+            let flag = if c.enabled { "1" } else { "0" };
+            out.push_str(&format!("{}|{}|{}\n", flag, c.code, c.description));
+        }
+        let _ = fs::write(path, out);
+    }
+
+    pub fn load_cheats_file(&mut self) {
+        let Some(path) = self.cheat_path() else {
+            return;
+        };
+        let Ok(contents) = fs::read_to_string(path) else {
+            return;
+        };
+        self.cheats.clear();
+        for line in contents.lines() {
+            let mut parts = line.splitn(3, '|');
+            if let (Some(flag), Some(code), Some(desc)) = (parts.next(), parts.next(), parts.next()) {
+                self.cheats.push(CheatEntry {
+                    code: code.to_string(),
+                    description: desc.to_string(),
+                    enabled: flag == "1",
+                });
+            }
+        }
+        self.apply_cheats();
+    }
+
     pub fn add_cheat(&mut self, code: String, description: String) {
         self.cheats.push(CheatEntry {
             code,
@@ -829,12 +993,14 @@ impl LibretroCore {
             enabled: true,
         });
         self.apply_cheats();
+        self.save_cheats_file();
     }
 
     pub fn toggle_cheat(&mut self, idx: usize) {
         if let Some(c) = self.cheats.get_mut(idx) {
             c.enabled = !c.enabled;
             self.apply_cheats();
+            self.save_cheats_file();
         }
     }
 
@@ -842,6 +1008,7 @@ impl LibretroCore {
         if idx < self.cheats.len() {
             self.cheats.remove(idx);
             self.apply_cheats();
+            self.save_cheats_file();
         }
     }
 }
