@@ -353,34 +353,38 @@ impl<'a> Canvas<'a> {
         self.hline(x, y + h - 1, w, self.pal.win_lo);
         self.vline(x + w - 1, body_y, body_h, self.pal.win_lo);
 
-        // Flush 10px metallic grey-lavender title bar spanning full window width
-        let (t_top, t_bot) = if focused {
-            (self.pal.title_top, self.pal.title_bot)
+        // Flush 10px cool brushed-steel metallic grey title bar spanning full window width
+        let (t_top, t_bot, t_hi, t_lo) = if focused {
+            (0x008A_8A94, 0x0054_545E, 0x00AE_AEB8, 0x0030_303A)
         } else {
-            (self.pal.title_inactive, self.pal.btn_lo)
+            (0x0064_646E, 0x0040_404A, 0x007E_7E88, 0x0026_2630)
         };
         self.fill_vgrad(x, y, w, 10, t_top, t_bot, 256);
-        self.hline(x, y, w, self.pal.btn_hi);
-        self.vline(x, y, 10, self.pal.btn_hi);
-        self.hline(x, y + 9, w, self.pal.btn_lo);
-        self.vline(x + w - 1, y, 10, self.pal.btn_lo);
+        self.hline(x, y, w, t_hi);
+        self.vline(x, y, 10, t_hi);
+        self.hline(x, y + 9, w, t_lo);
+        self.vline(x + w - 1, y, 10, t_lo);
 
         let max_title_chars = ((w - 18) / CHAR_W).max(1) as usize;
         let text_col = if focused { self.pal.text } else { self.pal.text_dim };
         self.draw_text_clipped(x + 3, y + 2, max_title_chars, title, text_col);
 
-        // Flush top-right 11x10 bright raised silver-grey [X] button with dark centered X
-        let cx = x + w - 11;
-        let cy = y;
-        self.fill_vgrad(cx + 1, cy + 1, 9, 8, 0x00A4_A4BC, 0x0080_8098, 256);
-        self.hline(cx, cy, 11, 0x00CC_CCE0);
-        self.vline(cx, cy, 10, 0x00CC_CCE0);
-        self.hline(cx, cy + 9, 11, 0x0038_3850);
-        self.vline(cx + 10, cy, 10, 0x0038_3850);
-        // Crisp centered 5x5 dark X
+        // Inset rounded/chamfered 11x8 metallic silver-grey [X] close button
+        let cx = x + w - 12;
+        let cy = y + 1;
+        // Fill rounded body (skipping the 4 outer 1px corners)
+        self.fill_vgrad(cx + 1, cy, 9, 8, 0x00AE_AEB8, 0x007E_7E8A, 256);
+        self.fill_vgrad(cx, cy + 1, 11, 6, 0x00A4_A4B0, 0x007A_7A86, 256);
+        // Rounded top/left specular highlight
+        self.hline(cx + 1, cy, 9, 0x00D0_D0DC);
+        self.vline(cx, cy + 1, 6, 0x00C0_C0CC);
+        // Rounded bottom/right metallic shadow
+        self.hline(cx + 1, cy + 7, 9, 0x003A_3A46);
+        self.vline(cx + 10, cy + 1, 6, 0x0044_4450);
+        // Crisp centered 5x5 dark X (3px left/right, 1px top, 2px bottom)
         for i in 0..5 {
-            self.put_pixel(cx + 3 + i, cy + 2 + i, self.pal.text_dark);
-            self.put_pixel(cx + 7 - i, cy + 2 + i, self.pal.text_dark);
+            self.put_pixel(cx + 3 + i, cy + 1 + i, self.pal.text_dark);
+            self.put_pixel(cx + 7 - i, cy + 1 + i, self.pal.text_dark);
         }
 
         if resizable {
