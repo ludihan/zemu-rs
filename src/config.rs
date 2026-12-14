@@ -30,6 +30,8 @@ pub enum VideoFilter {
     Scanlines50,
     Scanlines100,
     Interpolation,
+    Scale2x,
+    SuperEagle,
     CrtPhosphor,
     Greyscale,
 }
@@ -42,6 +44,8 @@ impl VideoFilter {
             VideoFilter::Scanlines50 => "SCANLINES 50%",
             VideoFilter::Scanlines100 => "SCANLINES 100%",
             VideoFilter::Interpolation => "INTERPOLATION",
+            VideoFilter::Scale2x => "SCALE2X (EPX)",
+            VideoFilter::SuperEagle => "SUPEREAGLE",
             VideoFilter::CrtPhosphor => "CRT PHOSPHOR",
             VideoFilter::Greyscale => "GREYSCALE",
         }

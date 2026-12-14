@@ -5,8 +5,113 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const OUTPUT_SAMPLE_RATE: u32 = 48000;
+const TARGET_BUFFERED_SAMPLES: usize = 4096;
 const MAX_BUFFERED_SAMPLES: usize = 32768;
 const CHUNK_FRAMES: usize = 512;
+
+/// Dynamic ALSA (`libasound.so.2`) fallback when PulseAudio/PipeWire-Pulse is unavailable.
+mod alsa_fallback {
+    use libloading::{Library, Symbol};
+    use std::ffi::{CString, c_char, c_int, c_long, c_uint, c_void};
+    use std::ptr::NonNull;
+
+    const SND_PCM_STREAM_PLAYBACK: c_int = 0;
+    const SND_PCM_FORMAT_S16_LE: c_int = 2;
+    const SND_PCM_ACCESS_RW_INTERLEAVED: c_int = 3;
+
+    type SndPcmOpenFn = unsafe extern "C" fn(
+        pcm: *mut *mut c_void,
+        name: *const c_char,
+        stream: c_int,
+        mode: c_int,
+    ) -> c_int;
+    type SndPcmSetParamsFn = unsafe extern "C" fn(
+        pcm: *mut c_void,
+        format: c_int,
+        access: c_int,
+        channels: c_uint,
+        rate: c_uint,
+        soft_resample: c_int,
+        latency: c_uint,
+    ) -> c_int;
+    type SndPcmWriteiFn =
+        unsafe extern "C" fn(pcm: *mut c_void, buffer: *const c_void, size: usize) -> c_long;
+    type SndPcmPrepareFn = unsafe extern "C" fn(pcm: *mut c_void) -> c_int;
+    type SndPcmCloseFn = unsafe extern "C" fn(pcm: *mut c_void) -> c_int;
+
+    pub struct AlsaStream {
+        handle: NonNull<c_void>,
+        writei: SndPcmWriteiFn,
+        prepare: SndPcmPrepareFn,
+        close: SndPcmCloseFn,
+        _lib: Library,
+    }
+
+    // SAFETY: `AlsaStream` uniquely owns its `snd_pcm_t` handle and is moved once to the audio thread.
+    unsafe impl Send for AlsaStream {}
+
+    impl AlsaStream {
+        pub fn open(rate: u32, channels: u8) -> Option<Self> {
+            let dev = CString::new("default").ok()?;
+            // SAFETY: Loading standard system `libasound.so.2` and resolving documented ALSA PCM symbols.
+            let lib = unsafe { Library::new("libasound.so.2") }.ok()?;
+            let (open_fn, set_params_fn, writei, prepare, close) = unsafe {
+                let s_open: Symbol<SndPcmOpenFn> = lib.get(b"snd_pcm_open\0").ok()?;
+                let s_params: Symbol<SndPcmSetParamsFn> = lib.get(b"snd_pcm_set_params\0").ok()?;
+                let s_write: Symbol<SndPcmWriteiFn> = lib.get(b"snd_pcm_writei\0").ok()?;
+                let s_prep: Symbol<SndPcmPrepareFn> = lib.get(b"snd_pcm_prepare\0").ok()?;
+                let s_close: Symbol<SndPcmCloseFn> = lib.get(b"snd_pcm_close\0").ok()?;
+                (*s_open, *s_params, *s_write, *s_prep, *s_close)
+            };
+            let mut raw: *mut c_void = std::ptr::null_mut();
+            let err = unsafe { open_fn(&mut raw, dev.as_ptr(), SND_PCM_STREAM_PLAYBACK, 0) };
+            if err < 0 {
+                return None;
+            }
+            let handle = NonNull::new(raw)?;
+            let perr = unsafe {
+                set_params_fn(
+                    handle.as_ptr(),
+                    SND_PCM_FORMAT_S16_LE,
+                    SND_PCM_ACCESS_RW_INTERLEAVED,
+                    channels as c_uint,
+                    rate as c_uint,
+                    1,
+                    50_000,
+                )
+            };
+            if perr < 0 {
+                unsafe { close(handle.as_ptr()) };
+                return None;
+            }
+            Some(Self {
+                handle,
+                writei,
+                prepare,
+                close,
+                _lib: lib,
+            })
+        }
+
+        pub fn write_i16(&mut self, samples: &[i16]) {
+            let frames = samples.len() / 2;
+            // SAFETY: `self.handle` is valid and `samples` holds `frames` stereo i16 frames.
+            let res = unsafe {
+                (self.writei)(self.handle.as_ptr(), samples.as_ptr() as *const c_void, frames)
+            };
+            if res < 0 {
+                unsafe { (self.prepare)(self.handle.as_ptr()) };
+            }
+        }
+    }
+
+    impl Drop for AlsaStream {
+        fn drop(&mut self) {
+            // SAFETY: `self.handle` is uniquely owned and closed once before `_lib` drops.
+            unsafe { (self.close)(self.handle.as_ptr()) };
+        }
+    }
+}
 
 /// Isolated FFI boundary for dynamic `libpulse-simple.so.0` playback.
 mod pulse {
@@ -147,7 +252,31 @@ mod pulse {
     }
 }
 
+use alsa_fallback::AlsaStream;
 use pulse::PulseStream;
+
+enum AudioBackend {
+    Pulse(PulseStream),
+    Alsa(AlsaStream),
+}
+
+impl AudioBackend {
+    fn open() -> Option<Self> {
+        if let Some(p) = PulseStream::open("zemu", "audio", OUTPUT_SAMPLE_RATE, 2, CHUNK_FRAMES) {
+            return Some(Self::Pulse(p));
+        }
+        AlsaStream::open(OUTPUT_SAMPLE_RATE, 2).map(Self::Alsa)
+    }
+
+    fn write_i16(&mut self, samples: &[i16]) {
+        match self {
+            Self::Pulse(p) => {
+                p.write_i16(samples);
+            }
+            Self::Alsa(a) => a.write_i16(samples),
+        }
+    }
+}
 
 struct RingState {
     samples: VecDeque<f32>,
@@ -192,8 +321,7 @@ impl AudioOutput {
         state: Arc<Mutex<RingState>>,
         running: Arc<AtomicBool>,
     ) -> Option<JoinHandle<()>> {
-        let mut stream =
-            PulseStream::open("zemu", "audio", OUTPUT_SAMPLE_RATE, 2, CHUNK_FRAMES)?;
+        let mut backend = AudioBackend::open()?;
 
         Some(thread::spawn(move || {
             let mut out_chunk = vec![0i16; CHUNK_FRAMES * 2];
@@ -223,7 +351,7 @@ impl AudioOutput {
                     continue;
                 }
 
-                stream.write_i16(&out_chunk);
+                backend.write_i16(&out_chunk);
             }
         }))
     }
@@ -266,7 +394,11 @@ impl AudioOutput {
             st.samples.drain(..drop_count);
         }
 
-        let ratio = self.input_sample_rate / self.output_sample_rate;
+        // Dynamic Rate Control (DRC): gently adjust resampling ratio (±0.5%) based on buffer fill
+        let fill_err = ((st.samples.len() as f64) - (TARGET_BUFFERED_SAMPLES as f64))
+            / (TARGET_BUFFERED_SAMPLES as f64);
+        let drc_adjust = 1.0 + (fill_err.clamp(-1.0, 1.0) * 0.005);
+        let ratio = (self.input_sample_rate / self.output_sample_rate) * drc_adjust;
         for pair in stereo_i16.chunks_exact(2) {
             let cur_l = pair[0] as f32 / 32768.0;
             let cur_r = pair[1] as f32 / 32768.0;

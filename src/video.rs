@@ -97,6 +97,20 @@ pub fn present_frame(
 
     let eff_filter = if apply_filter { filter } else { VideoFilter::None };
 
+    // 2x pixel-art scalers (Scale2x / SuperEagle): upscale source 2x into a temp buffer, then fast-blit
+    if matches!(eff_filter, VideoFilter::Scale2x | VideoFilter::SuperEagle) {
+        let up_w = src_w * 2;
+        let up_h = src_h * 2;
+        let mut up = vec![0u32; up_w * up_h];
+        match eff_filter {
+            VideoFilter::Scale2x => scale2x_pass(src, src_w, src_h, &mut up),
+            VideoFilter::SuperEagle => supereagle_pass(src, src_w, src_h, &mut up),
+            _ => {}
+        }
+        present_frame(dst, dst_w, dst_h, &up, up_w, up_h, vp, VideoFilter::None, false);
+        return;
+    }
+
     // Fast path for unfiltered nearest-neighbor (used by GUI and default game mode):
     // precompute X map once, render each unique source row once, memcpy duplicate vertical rows.
     if eff_filter == VideoFilter::None {
@@ -206,6 +220,80 @@ pub fn present_frame(
                 pixel = (r << 16) | (g << 8) | b;
             }
             *out_px = pixel;
+        }
+    }
+}
+
+#[inline]
+fn avg2(a: u32, b: u32) -> u32 {
+    ((a & 0x00FE_FEFE) + (b & 0x00FE_FEFE)) >> 1
+}
+
+/// Classic EPX / Scale2x smooth pixel-art edge scaler (100% safe Rust).
+fn scale2x_pass(src: &[u32], w: usize, h: usize, dst: &mut [u32]) {
+    let dw = w * 2;
+    for y in 0..h {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(h - 1);
+        for x in 0..w {
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(w - 1);
+            let b = src[ym * w + x];
+            let d = src[y * w + xm];
+            let e = src[y * w + x];
+            let f = src[y * w + xp];
+            let h_px = src[yp * w + x];
+
+            let (e0, e1, e2, e3) = if b != h_px && d != f {
+                (
+                    if d == b { d } else { e },
+                    if b == f { f } else { e },
+                    if d == h_px { d } else { e },
+                    if h_px == f { f } else { e },
+                )
+            } else {
+                (e, e, e, e)
+            };
+            let o0 = (y * 2) * dw + (x * 2);
+            let o1 = o0 + dw;
+            dst[o0] = e0;
+            dst[o0 + 1] = e1;
+            dst[o1] = e2;
+            dst[o1 + 1] = e3;
+        }
+    }
+}
+
+/// Classic SuperEagle 2x edge-interpolating 16-bit pixel scaler (100% safe Rust).
+fn supereagle_pass(src: &[u32], w: usize, h: usize, dst: &mut [u32]) {
+    let dw = w * 2;
+    for y in 0..h {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(h - 1);
+        for x in 0..w {
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(w - 1);
+            let c0 = src[ym * w + xm];
+            let c1 = src[ym * w + x];
+            let c2 = src[ym * w + xp];
+            let c3 = src[y * w + xm];
+            let c4 = src[y * w + x];
+            let c5 = src[y * w + xp];
+            let c6 = src[yp * w + xm];
+            let c7 = src[yp * w + x];
+            let c8 = src[yp * w + xp];
+
+            let e0 = if c1 == c3 && c1 != c7 && c3 != c5 { avg2(c1, c4) } else if c0 == c4 && c1 == c3 { avg2(c4, c1) } else { c4 };
+            let e1 = if c1 == c5 && c1 != c7 && c3 != c5 { avg2(c1, c4) } else if c2 == c4 && c1 == c5 { avg2(c4, c5) } else { c4 };
+            let e2 = if c7 == c3 && c1 != c7 && c3 != c5 { avg2(c7, c4) } else if c6 == c4 && c7 == c3 { avg2(c4, c3) } else { c4 };
+            let e3 = if c7 == c5 && c1 != c7 && c3 != c5 { avg2(c7, c4) } else if c8 == c4 && c7 == c5 { avg2(c4, c7) } else { c4 };
+
+            let o0 = (y * 2) * dw + (x * 2);
+            let o1 = o0 + dw;
+            dst[o0] = e0;
+            dst[o0 + 1] = e1;
+            dst[o1] = e2;
+            dst[o1 + 1] = e3;
         }
     }
 }

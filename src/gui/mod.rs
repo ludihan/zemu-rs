@@ -1700,15 +1700,17 @@ impl GuiState {
             VideoFilter::Scanlines50,
             VideoFilter::Scanlines100,
             VideoFilter::Interpolation,
+            VideoFilter::Scale2x,
+            VideoFilter::SuperEagle,
             VideoFilter::CrtPhosphor,
             VideoFilter::Greyscale,
         ];
         for (i, flt) in filters.iter().enumerate() {
-            let col = (i / 4) as i32;
-            let row = (i % 4) as i32;
-            let bx = x + 8 + col * 96;
+            let col = (i / 5) as i32;
+            let row = (i % 5) as i32;
+            let bx = x + 8 + col * 100;
             let by = y + 102 + row * 12;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 92, 9);
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 96, 9);
             c.draw_checkbox(bx, by, cfg.video.filter == *flt, flt.name(), hov);
             if hov && self.mouse_clicked {
                 cfg.video.filter = *flt;
@@ -2247,7 +2249,7 @@ impl GuiState {
         c: &mut Canvas,
         x: i32,
         y: i32,
-        w: i32,
+        _w: i32,
         h: i32,
         interactive: bool,
         core: &Option<LibretroCore>,
