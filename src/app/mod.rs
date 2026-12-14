@@ -116,16 +116,7 @@ impl App {
     }
 
     fn init_startup_core(&mut self) {
-        let initial_core = self.cli.core_path.clone().or_else(|| {
-            if !self.cfg.paths.last_core.is_empty() {
-                let p = PathBuf::from(&self.cfg.paths.last_core);
-                if p.exists() {
-                    return Some(p);
-                }
-            }
-            None
-        });
-        if let Some(cpath) = initial_core {
+        if let Some(cpath) = self.cli.core_path.clone() {
             self.load_core(&cpath);
         }
         if let Some(rpath) = self.cli.rom_path.clone() {
