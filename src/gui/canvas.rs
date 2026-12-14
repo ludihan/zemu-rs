@@ -285,21 +285,6 @@ impl<'a> Canvas<'a> {
         self.vline(x + w - 1, y, h, self.pal.menu_lo);
     }
 
-    /// Classic royal-blue window body with 1px light/dark bevel.
-    pub fn panel_box(&mut self, x: i32, y: i32, w: i32, h: i32, raised: bool) {
-        if self.transparent {
-            self.fill_rect_alpha(x, y, w, h, self.pal.win_bg, 212);
-        } else {
-            self.fill_rect(x, y, w, h, self.pal.win_bg);
-        }
-        let tl = if raised { self.pal.win_hi } else { self.pal.win_lo };
-        let br = if raised { self.pal.win_lo } else { self.pal.win_hi };
-        self.hline(x, y, w, tl);
-        self.vline(x, y, h, tl);
-        self.hline(x, y + h - 1, w, br);
-        self.vline(x + w - 1, y, h, br);
-    }
-
     pub fn sunken_box(&mut self, x: i32, y: i32, w: i32, h: i32, fill: u32) {
         self.fill_rect(x + 1, y + 1, w - 2, h - 2, fill);
         self.hline(x, y, w, self.pal.win_lo);
@@ -384,15 +369,15 @@ impl<'a> Canvas<'a> {
         let text_col = if focused { self.pal.text } else { self.pal.text_dim };
         self.draw_text_clipped(x + 3, y + 2, max_title_chars, title, text_col);
 
-        // Flush top-right 11x10 raised grey-lavender [X] button matching title bar
+        // Flush top-right 11x10 bright raised silver-grey [X] button with dark centered X
         let cx = x + w - 11;
         let cy = y;
-        self.fill_vgrad(cx + 1, cy + 1, 9, 8, self.pal.title_top, self.pal.title_bot, 256);
-        self.hline(cx, cy, 11, self.pal.btn_hi);
-        self.vline(cx, cy, 10, self.pal.btn_hi);
-        self.hline(cx, cy + 9, 11, self.pal.btn_lo);
-        self.vline(cx + 10, cy, 10, self.pal.btn_lo);
-        // Crisp centered 5x5 dark X (3px margin left/right, 2px top, 3px bottom)
+        self.fill_vgrad(cx + 1, cy + 1, 9, 8, 0x00A4_A4BC, 0x0080_8098, 256);
+        self.hline(cx, cy, 11, 0x00CC_CCE0);
+        self.vline(cx, cy, 10, 0x00CC_CCE0);
+        self.hline(cx, cy + 9, 11, 0x0038_3850);
+        self.vline(cx + 10, cy, 10, 0x0038_3850);
+        // Crisp centered 5x5 dark X
         for i in 0..5 {
             self.put_pixel(cx + 3 + i, cy + 2 + i, self.pal.text_dark);
             self.put_pixel(cx + 7 - i, cy + 2 + i, self.pal.text_dark);

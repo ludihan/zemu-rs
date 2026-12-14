@@ -106,6 +106,7 @@ impl Default for KeyBindings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GuiOptions {
+    pub theme_version: u32,
     pub effect: GuiEffect,
     pub shadow: bool,
     pub transparent: bool,
@@ -128,6 +129,7 @@ pub struct GuiOptions {
 impl Default for GuiOptions {
     fn default() -> Self {
         Self {
+            theme_version: 2,
             effect: GuiEffect::Snow,
             shadow: true,
             transparent: false,
@@ -136,9 +138,9 @@ impl Default for GuiOptions {
             win_r: 4,
             win_g: 4,
             win_b: 23,
-            title_r: 12,
-            title_g: 12,
-            title_b: 16,
+            title_r: 14,
+            title_g: 14,
+            title_b: 18,
             bg_r: 10,
             bg_g: 7,
             bg_b: 22,
@@ -278,7 +280,22 @@ impl Config {
     pub fn load() -> Self {
         let path = config_path();
         if let Ok(contents) = fs::read_to_string(&path) {
-            if let Ok(cfg) = toml::from_str::<Config>(&contents) {
+            if let Ok(mut cfg) = toml::from_str::<Config>(&contents) {
+                if cfg.gui.theme_version < 2 {
+                    let def = GuiOptions::default();
+                    cfg.gui.theme_version = def.theme_version;
+                    cfg.gui.win_r = def.win_r;
+                    cfg.gui.win_g = def.win_g;
+                    cfg.gui.win_b = def.win_b;
+                    cfg.gui.title_r = def.title_r;
+                    cfg.gui.title_g = def.title_g;
+                    cfg.gui.title_b = def.title_b;
+                    cfg.gui.bg_r = def.bg_r;
+                    cfg.gui.bg_g = def.bg_g;
+                    cfg.gui.bg_b = def.bg_b;
+                    cfg.gui.transparent = def.transparent;
+                    cfg.save();
+                }
                 cfg.ensure_dirs();
                 return cfg;
             }
