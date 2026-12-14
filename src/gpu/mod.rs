@@ -370,6 +370,8 @@ impl GpuRenderer {
         self.rgba_scratch.resize(w * h * 4, 0);
         unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+            self.gl.pixel_store_i32(glow::PACK_ROW_LENGTH, 0);
             self.gl.read_pixels(
                 0,
                 0,
@@ -421,6 +423,9 @@ impl GpuRenderer {
         }
 
         unsafe {
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            self.gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
             self.gl.bind_texture(glow::TEXTURE_2D, Some(self.sw_tex));
             if self.sw_tex_w != src_w as u32 || self.sw_tex_h != src_h as u32 {
                 self.gl.tex_image_2d(

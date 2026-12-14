@@ -196,12 +196,15 @@ impl GuiState {
             }
         }
         if poke_hov && self.mouse_clicked {
-            if let (Some(val), Some(&(addr, _, _)), Some(cr)) = (
+            if let (Some(val), Some(&(addr, _, cur)), Some(cr)) = (
                 parse_val(&self.search_val),
                 self.search_matches.get(self.search_sel),
                 core.as_ref(),
             ) {
                 if cr.poke_system_ram(addr, val) {
+                    if let Some(entry) = self.search_matches.get_mut(self.search_sel) {
+                        *entry = (addr, cur, val);
+                    }
                     self.pending_actions
                         .push(GuiAction::Osd(format!("POKED {:06X} = {}", addr, val)));
                 }
@@ -222,6 +225,11 @@ impl GuiState {
                             ram.iter().enumerate().map(|(a, &v)| (a, v, v)).collect();
                     }
                     let target_val = parse_val(&self.search_val);
+                    if *fid == 0 && target_val.is_none() {
+                        self.pending_actions
+                            .push(GuiAction::Osd("ENTER VALUE (0-255 OR 0XFF)".into()));
+                        continue;
+                    }
                     self.search_matches.retain_mut(|(addr, prev, cur)| {
                         let Some(&now) = ram.get(*addr) else {
                             return false;

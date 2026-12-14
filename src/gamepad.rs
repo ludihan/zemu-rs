@@ -56,7 +56,7 @@ impl GamepadManager {
             return;
         }
         let map = &mut self.mappings[port];
-        map.retain(|&(_, r)| r != target);
+        map.retain(|&(p, r)| r != target && p != phys);
         map.push((phys, target));
     }
 
@@ -81,8 +81,9 @@ impl GamepadManager {
         };
         let gp_id = gilrs
             .gamepads()
-            .filter(|(_, gp)| gp.is_connected() && gp.is_ff_supported())
+            .filter(|(_, gp)| gp.is_connected())
             .nth(port)
+            .filter(|(_, gp)| gp.is_ff_supported())
             .map(|(id, _)| id);
 
         let Some(id) = gp_id else {

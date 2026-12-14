@@ -143,15 +143,15 @@ impl ApplicationHandler for App {
                             self.gui.on_nav_key(1, 0, false, &self.cfg, self.core.as_ref(), &self.downloader);
                             return;
                         }
-                        KeyCode::ArrowUp => {
+                        KeyCode::ArrowUp if !self.gui.is_text_input_focused() => {
                             self.gui.on_nav_key(0, -1, false, &self.cfg, self.core.as_ref(), &self.downloader);
                             return;
                         }
-                        KeyCode::ArrowDown => {
+                        KeyCode::ArrowDown if !self.gui.is_text_input_focused() => {
                             self.gui.on_nav_key(0, 1, false, &self.cfg, self.core.as_ref(), &self.downloader);
                             return;
                         }
-                        KeyCode::Enter if !self.modifiers.alt_key() => {
+                        KeyCode::Enter if !self.modifiers.alt_key() && !self.gui.is_text_input_focused() => {
                             self.gui.on_nav_key(0, 0, true, &self.cfg, self.core.as_ref(), &self.downloader);
                             return;
                         }
@@ -199,7 +199,10 @@ impl ApplicationHandler for App {
                                     self.sync_cursor_visibility();
                                 }
                             } else {
+                                self.sync_hw_game_buf();
                                 self.gui.visible = true;
+                                self.fast_forward = false;
+                                self.rewinding = false;
                                 self.audio.clear();
                                 self.sync_cursor_visibility();
                             }
@@ -207,6 +210,7 @@ impl ApplicationHandler for App {
                         }
                         KeyCode::F2 => {
                             let slot = self.gui.state_slot;
+                            self.sync_hw_game_buf();
                             if let Some(cr) = self.core.as_ref() {
                                 match cr.save_state(slot) {
                                     Ok(()) => {
@@ -267,15 +271,17 @@ impl ApplicationHandler for App {
                 }
 
                 if code == KeyCode::Tab {
-                    self.fast_forward = pressed;
+                    self.fast_forward = pressed && !self.gui.visible;
                     return;
                 }
-                if code == KeyCode::Backspace && !self.gui.visible && self.cfg.speed.rewind_enabled {
-                    self.rewinding = pressed;
-                    if pressed {
+                if code == KeyCode::Backspace {
+                    if !pressed {
+                        self.rewinding = false;
+                    } else if !self.gui.visible && self.cfg.speed.rewind_enabled {
+                        self.rewinding = true;
                         self.audio.clear();
+                        return;
                     }
-                    return;
                 }
 
                 self.input.set_key(code, pressed);

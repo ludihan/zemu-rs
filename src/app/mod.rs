@@ -166,6 +166,37 @@ impl App {
         self.osd_msg = Some((msg.into().to_uppercase(), Instant::now() + Duration::from_secs(3)));
     }
 
+    pub(super) fn sync_hw_game_buf(&mut self) {
+        if let Some((hw_w, hw_h, bottom_left)) =
+            self.core.as_ref().and_then(|c| c.last_frame_was_hw())
+        {
+            if let Some(gpu) = self.gpu.as_mut() {
+                gpu.readback_hw_fbo(hw_w as usize, hw_h as usize, bottom_left, &mut self.game_buf);
+                self.game_w = hw_w;
+                self.game_h = hw_h;
+            }
+        }
+    }
+
+    fn teardown_core(&mut self) {
+        self.audio.clear();
+        self.rewind.clear();
+        self.netplay.disconnect();
+        self.gamepads.set_rumble(0, 0, 0);
+        self.gamepads.set_rumble(1, 0, 0);
+        self.paused = false;
+        self.fast_forward = false;
+        self.rewinding = false;
+        if let Some(cr) = self.core.as_ref() {
+            cr.notify_hw_context_destroy();
+        }
+        self.core = None;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.destroy_hw_fbo();
+        }
+        self.game_buf.fill(0);
+    }
+
     fn load_core(&mut self, path: &Path) {
         let resolved = if path.is_absolute() || path.exists() {
             path.to_path_buf()
@@ -174,13 +205,7 @@ impl App {
         };
         let sys_dir = PathBuf::from(&self.cfg.paths.system_dir);
         let save_dir = PathBuf::from(&self.cfg.paths.save_dir);
-        self.audio.clear();
-        self.rewind.clear();
-        self.paused = false;
-        self.core = None;
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.destroy_hw_fbo();
-        }
+        self.teardown_core();
 
         match LibretroCore::load(&resolved, &sys_dir, &save_dir, self.cfg.speed.auto_save_sram) {
             Ok(mut cr) => {
@@ -323,6 +348,7 @@ impl App {
         for act in actions {
             match act {
                 GuiAction::ResumeGame => {
+                    let mut newly_started = false;
                     let started = if let Some(cr) = self.core.as_mut() {
                         if cr.game_loaded {
                             true
@@ -330,6 +356,7 @@ impl App {
                             match cr.load_no_game() {
                                 Ok(()) => {
                                     self.audio.set_input_sample_rate(cr.info.sample_rate);
+                                    newly_started = true;
                                     true
                                 }
                                 Err(e) => {
@@ -344,6 +371,9 @@ impl App {
                         false
                     };
                     if started {
+                        if newly_started {
+                            self.init_hw_fbo_if_needed();
+                        }
                         self.gui.visible = false;
                         self.gui.open_menu = None;
                         self.sync_cursor_visibility();
@@ -367,12 +397,7 @@ impl App {
                 }
                 GuiAction::UnloadCore => {
                     if self.core.is_some() {
-                        self.audio.clear();
-                        self.core = None;
-                        if let Some(gpu) = self.gpu.as_mut() {
-                            gpu.destroy_hw_fbo();
-                        }
-                        self.game_buf.fill(0);
+                        self.teardown_core();
                         self.gui.visible = true;
                         self.sync_cursor_visibility();
                         self.show_osd("CORE UNLOADED.");
@@ -381,6 +406,7 @@ impl App {
                     }
                 }
                 GuiAction::SaveState(slot) => {
+                    self.sync_hw_game_buf();
                     if let Some(cr) = self.core.as_ref() {
                         match cr.save_state(slot) {
                             Ok(()) => {
@@ -455,9 +481,7 @@ impl App {
                 GuiAction::Osd(msg) => self.show_osd(msg),
                 GuiAction::Quit => {
                     self.cfg.save();
-                    if let Some(cr) = self.core.as_mut() {
-                        cr.unload_game();
-                    }
+                    self.teardown_core();
                     event_loop.exit();
                 }
             }

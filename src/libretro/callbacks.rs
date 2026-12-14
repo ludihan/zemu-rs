@@ -109,6 +109,9 @@ impl CallbackState {
 
     /// 100% safe slice-based pixel format decoder (no raw pointer arithmetic).
     fn decode_video_frame(&mut self, raw_bytes: &[u8], width: usize, height: usize, pitch: usize) {
+        if width == 0 || height == 0 || pitch == 0 {
+            return;
+        }
         self.frame_width = width as u32;
         self.frame_height = height as u32;
         self.frame_buf.resize(width * height, 0);
