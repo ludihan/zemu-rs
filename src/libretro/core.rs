@@ -1,4 +1,4 @@
-use super::ffi::{self, RawCoreApi, RawCoreOption};
+use super::ffi::{self, DiskControlApi, RawCoreApi, RawCoreOption};
 use super::sys::*;
 use crate::config::default_data_dir;
 use crate::input::CoreInputSnapshot;
@@ -49,6 +49,7 @@ struct CallbackState {
     audio_buf: Vec<i16>,
     input: CoreInputSnapshot,
     keyboard_cb: Option<retro_keyboard_event_t>,
+    disk_control: DiskControlApi,
     fast_forwarding: bool,
     system_dir: CString,
     save_dir: CString,
@@ -79,6 +80,7 @@ impl Default for CallbackState {
             audio_buf: Vec::with_capacity(4096),
             input: CoreInputSnapshot::default(),
             keyboard_cb: None,
+            disk_control: DiskControlApi::default(),
             fast_forwarding: false,
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
@@ -384,6 +386,14 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
             RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK => {
                 if let Some(kb) = ffi::read_in::<retro_keyboard_callback>(data) {
                     st.keyboard_cb = kb.callback;
+                    return true;
+                }
+                false
+            }
+            RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE
+            | RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE => {
+                if let Some(dc) = ffi::read_in::<retro_disk_control_callback>(data) {
+                    st.disk_control = DiskControlApi::from_raw(dc);
                     return true;
                 }
                 false
@@ -826,6 +836,13 @@ impl LibretroCore {
         } else {
             (0, 0)
         }
+    }
+
+    pub fn disk_control(&self) -> DiskControlApi {
+        cb_state()
+            .lock()
+            .map(|st| st.disk_control)
+            .unwrap_or_default()
     }
 
     pub fn shutdown_requested(&self) -> bool {

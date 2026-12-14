@@ -794,6 +794,24 @@ impl ApplicationHandler for App {
                     return;
                 }
 
+                if pressed && self.gui.visible {
+                    match code {
+                        KeyCode::ArrowUp => {
+                            self.gui.on_nav_key(-1, false, &self.downloader);
+                            return;
+                        }
+                        KeyCode::ArrowDown => {
+                            self.gui.on_nav_key(1, false, &self.downloader);
+                            return;
+                        }
+                        KeyCode::Enter if !self.modifiers.alt_key() => {
+                            self.gui.on_nav_key(0, true, &self.downloader);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+
                 if pressed && self.gui.visible && self.gui.is_text_input_focused() {
                     if code == KeyCode::Backspace {
                         self.gui.on_backspace(&mut self.cfg);

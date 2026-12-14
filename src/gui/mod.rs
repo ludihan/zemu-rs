@@ -228,6 +228,67 @@ impl GuiState {
         self.mouse_down = pressed;
     }
 
+    /// Keyboard navigation (Up/Down/Enter) inside the focused GUI list window.
+    pub fn on_nav_key(&mut self, dir: i32, activate: bool, downloader: &CoreDownloader) {
+        let Some(top) = self.windows.last().copied() else {
+            return;
+        };
+        match top.kind {
+            WindowKind::Load(mode) => {
+                let len = self.browser_files.len();
+                if len == 0 {
+                    return;
+                }
+                if dir != 0 {
+                    self.browser_file_sel =
+                        (self.browser_file_sel as i32 + dir).clamp(0, len as i32 - 1) as usize;
+                    if self.browser_file_sel < self.browser_file_scroll {
+                        self.browser_file_scroll = self.browser_file_sel;
+                    } else if self.browser_file_sel >= self.browser_file_scroll + 10 {
+                        self.browser_file_scroll = self.browser_file_sel.saturating_sub(9);
+                    }
+                }
+                if activate {
+                    if let Some(fname) = self.browser_files.get(self.browser_file_sel) {
+                        let target = self.browser_dir.join(fname);
+                        self.trigger_load(mode, target);
+                    }
+                }
+            }
+            WindowKind::CoreDownloader => {
+                let filter_up = self.dl_filter.to_uppercase();
+                let filtered: Vec<RemoteCore> = downloader
+                    .cores()
+                    .into_iter()
+                    .filter(|cr| filter_up.is_empty() || cr.display_name.contains(&filter_up))
+                    .collect();
+                if filtered.is_empty() {
+                    return;
+                }
+                if dir != 0 {
+                    self.dl_selected = (self.dl_selected as i32 + dir)
+                        .clamp(0, filtered.len() as i32 - 1) as usize;
+                    if self.dl_selected < self.dl_scroll {
+                        self.dl_scroll = self.dl_selected;
+                    } else if self.dl_selected >= self.dl_scroll + 10 {
+                        self.dl_scroll = self.dl_selected.saturating_sub(9);
+                    }
+                }
+                if activate {
+                    if let Some(cr) = filtered.get(self.dl_selected) {
+                        if cr.installed {
+                            self.pending_actions
+                                .push(GuiAction::LoadCore(Path::new(&cr.lib_name).to_path_buf()));
+                        } else if !downloader.is_busy() {
+                            downloader.download_core(cr.clone());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn on_scroll(&mut self, lines: i32) {
         self.scroll_delta += lines;
     }
@@ -653,6 +714,7 @@ impl GuiState {
                         MenuItem::Entry("GET CORES", 3),
                         MenuItem::Entry("RUN  [ESC]", 4),
                         MenuItem::Entry("RESET", 5),
+                        MenuItem::Entry("DISC CTRL", 46),
                         MenuItem::Entry("UNLOAD CORE", 45),
                         MenuItem::Sep,
                         MenuItem::Entry("SAVE STATE", 6),
@@ -847,6 +909,12 @@ impl GuiState {
                                         downloader,
                                     ),
                                     45 => self.pending_actions.push(GuiAction::UnloadCore),
+                                    46 => self.open_window(
+                                        WindowKind::DiskControl,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
                                     _ => {}
                                 }
                             }
@@ -963,7 +1031,7 @@ impl GuiState {
                 self.draw_about_window(c, x, y, w);
             }
             WindowKind::DiskControl => {
-                c.draw_text(x + 8, y + 20, "NO MULTI-DISC CORE.", c.pal.text_dim);
+                self.draw_disk_control_window(c, x, y, w, h, body_interactive, core);
             }
             WindowKind::Netplay => {
                 c.draw_text(x + 8, y + 22, "LOCAL LIBRETRO FRONTEND", c.pal.text);
@@ -2171,6 +2239,85 @@ impl GuiState {
         if dn_hov && self.mouse_clicked {
             let max_s = opts.len().saturating_sub(visible_rows);
             self.core_opt_scroll = (self.core_opt_scroll + 4).min(max_s);
+        }
+    }
+
+    fn draw_disk_control_window(
+        &mut self,
+        c: &mut Canvas,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        interactive: bool,
+        core: &Option<LibretroCore>,
+    ) {
+        let Some(cr) = core.as_ref() else {
+            c.draw_text(x + 8, y + 20, "NO CORE LOADED.", c.pal.text_dim);
+            return;
+        };
+        let dc = cr.disk_control();
+        if !dc.is_supported() {
+            c.draw_text(x + 8, y + 20, "CORE DOES NOT SUPPORT", c.pal.text_dim);
+            c.draw_text(x + 8, y + 32, "MULTI-DISC SWAPPING.", c.pal.text_dim);
+            return;
+        }
+        let ejected = dc.is_ejected();
+        let idx = dc.image_index();
+        let total = dc.num_images();
+
+        c.draw_text(
+            x + 8,
+            y + 18,
+            &format!("TRAY: {}", if ejected { "EJECTED" } else { "CLOSED" }),
+            if ejected { c.pal.text_accent } else { c.pal.text_green },
+        );
+        c.draw_text(
+            x + 8,
+            y + 30,
+            &format!("DISC: {} / {}", idx + 1, total.max(1)),
+            c.pal.text,
+        );
+
+        let by = y + h - 20;
+        let ej_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, by, 58, 12);
+        let pr_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 70, by, 48, 12);
+        let nx_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 122, by, 48, 12);
+        c.draw_button(
+            x + 8,
+            by,
+            58,
+            12,
+            if ejected { "INSERT" } else { "EJECT" },
+            ej_hov,
+            false,
+        );
+        c.draw_button(x + 70, by, 48, 12, "PREV", pr_hov, false);
+        c.draw_button(x + 122, by, 48, 12, "NEXT", nx_hov, false);
+
+        if ej_hov && self.mouse_clicked {
+            let _ = dc.set_eject_state(!ejected);
+            self.pending_actions.push(GuiAction::Osd(if !ejected {
+                "DISC EJECTED.".into()
+            } else {
+                "DISC INSERTED.".into()
+            }));
+        }
+        if pr_hov && self.mouse_clicked && total > 1 {
+            let next = if idx == 0 { total - 1 } else { idx - 1 };
+            let _ = dc.set_eject_state(true);
+            let _ = dc.set_image_index(next);
+            let _ = dc.set_eject_state(false);
+            self.pending_actions
+                .push(GuiAction::Osd(format!("DISC {} SELECTED.", next + 1)));
+        }
+        if nx_hov && self.mouse_clicked && total > 1 {
+            let next = (idx + 1) % total;
+            let _ = dc.set_eject_state(true);
+            let _ = dc.set_image_index(next);
+            let _ = dc.set_eject_state(false);
+            self.pending_actions
+                .push(GuiAction::Osd(format!("DISC {} SELECTED.", next + 1)));
         }
     }
 

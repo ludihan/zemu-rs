@@ -44,6 +44,57 @@ pub fn default_perf_callback() -> retro_perf_callback {
     }
 }
 
+/// Safe wrapper over an optional core-registered `retro_disk_control_callback`.
+#[derive(Clone, Copy, Default)]
+pub struct DiskControlApi {
+    raw: Option<retro_disk_control_callback>,
+}
+
+impl DiskControlApi {
+    pub fn from_raw(cb: retro_disk_control_callback) -> Self {
+        Self { raw: Some(cb) }
+    }
+
+    pub fn is_supported(&self) -> bool {
+        self.raw.is_some()
+    }
+
+    pub fn is_ejected(&self) -> bool {
+        self.raw
+            .and_then(|c| c.get_eject_state)
+            .map(|f| unsafe { f() })
+            .unwrap_or(false)
+    }
+
+    pub fn set_eject_state(&self, ejected: bool) -> bool {
+        self.raw
+            .and_then(|c| c.set_eject_state)
+            .map(|f| unsafe { f(ejected) })
+            .unwrap_or(false)
+    }
+
+    pub fn image_index(&self) -> u32 {
+        self.raw
+            .and_then(|c| c.get_image_index)
+            .map(|f| unsafe { f() })
+            .unwrap_or(0)
+    }
+
+    pub fn num_images(&self) -> u32 {
+        self.raw
+            .and_then(|c| c.get_num_images)
+            .map(|f| unsafe { f() })
+            .unwrap_or(0)
+    }
+
+    pub fn set_image_index(&self, index: u32) -> bool {
+        self.raw
+            .and_then(|c| c.set_image_index)
+            .map(|f| unsafe { f(index as c_uint) })
+            .unwrap_or(false)
+    }
+}
+
 /// Safe wrapper to invoke a core-registered keyboard event callback.
 pub fn invoke_keyboard_callback(
     cb: Option<retro_keyboard_event_t>,
