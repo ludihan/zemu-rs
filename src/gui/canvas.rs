@@ -430,20 +430,18 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Classic compact 8x11 shaded retro pixel arrow cursor with subtle 1px shadow.
+    /// Classic compact 8x9 tailless shaded retro pixel arrow cursor with subtle 1px shadow.
     pub fn draw_cursor(&mut self, mx: i32, my: i32) {
-        const CURSOR: [&str; 11] = [
+        const CURSOR: [&str; 9] = [
             "X.......",
             "XX......",
             "XWX.....",
             "XWWX....",
             "XWWLX...",
             "XWWLLX..",
-            "XWWLLLX.",
-            "XWWXXXXX",
-            "XWXXLX..",
-            "XX..XLX.",
-            ".....XX.",
+            "XWWLXXXX",
+            "XWXX....",
+            "XX......",
         ];
         if self.shadow {
             for (ry, row) in CURSOR.iter().enumerate() {
