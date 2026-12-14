@@ -24,7 +24,7 @@ pub fn compute_viewport(
         return Viewport { x: 0, y: 0, w: 0, h: 0 };
     }
     let target_aspect = if gui_active {
-        4.0 / 3.0
+        (src_w as f64) / (src_h as f64)
     } else {
         match aspect {
             AspectRatio::FourThree => 4.0 / 3.0,

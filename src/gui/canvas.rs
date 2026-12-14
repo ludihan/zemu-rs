@@ -198,20 +198,6 @@ impl<'a> Canvas<'a> {
         self.vline(x + w - 2, y + 1, h - 2, br);
     }
 
-    pub fn bevel_box(&mut self, x: i32, y: i32, w: i32, h: i32, fill: u32, raised: bool) {
-        if self.transparent {
-            self.fill_rect_alpha(x, y, w, h, fill, 224);
-        } else {
-            self.fill_rect(x, y, w, h, fill);
-        }
-        let tl = if raised { self.pal.win_hi } else { self.pal.win_lo };
-        let br = if raised { self.pal.win_lo } else { self.pal.win_hi };
-        self.hline(x, y, w, tl);
-        self.vline(x, y, h, tl);
-        self.hline(x, y + h - 1, w, br);
-        self.vline(x + w - 1, y, h, br);
-    }
-
     pub fn sunken_box(&mut self, x: i32, y: i32, w: i32, h: i32, fill: u32) {
         let alpha = if self.transparent { 236 } else { 256 };
         self.fill_rect_alpha(x + 1, y + 1, w - 2, h - 2, fill, alpha);
