@@ -1,5 +1,6 @@
 use super::ffi::{self, RawCoreApi, RawCoreOption};
 use super::sys::*;
+use crate::input::CoreInputSnapshot;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::fs;
@@ -44,7 +45,8 @@ struct CallbackState {
     frame_height: u32,
     frame_updated: bool,
     audio_buf: Vec<i16>,
-    joypad_mask: u16,
+    input: CoreInputSnapshot,
+    keyboard_cb: Option<retro_keyboard_event_t>,
     fast_forwarding: bool,
     system_dir: CString,
     save_dir: CString,
@@ -72,7 +74,8 @@ impl Default for CallbackState {
             frame_height: 224,
             frame_updated: false,
             audio_buf: Vec::with_capacity(4096),
-            joypad_mask: 0,
+            input: CoreInputSnapshot::default(),
+            keyboard_cb: None,
             fast_forwarding: false,
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
@@ -365,6 +368,13 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 }
                 false
             }
+            RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK => {
+                if let Some(kb) = ffi::read_in::<retro_keyboard_callback>(data) {
+                    st.keyboard_cb = kb.callback;
+                    return true;
+                }
+                false
+            }
             RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL
             | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
             | RETRO_ENVIRONMENT_SET_CONTROLLER_INFO
@@ -414,22 +424,104 @@ unsafe extern "C" fn cb_input_poll() {}
 unsafe extern "C" fn cb_input_state(
     port: c_uint,
     device: c_uint,
-    _index: c_uint,
+    index: c_uint,
     id: c_uint,
 ) -> i16 {
-    if port != 0 || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD {
-        return 0;
-    }
     let Ok(st) = cb_state().lock() else {
         return 0;
     };
-    if id == RETRO_DEVICE_ID_JOYPAD_MASK {
-        return st.joypad_mask as i16;
-    }
-    if id < 16 && (st.joypad_mask & (1u16 << id)) != 0 {
-        1
-    } else {
-        0
+    let inp = &st.input;
+    let dev = device & RETRO_DEVICE_MASK;
+
+    match dev {
+        RETRO_DEVICE_JOYPAD => {
+            let Some(&mask) = inp.joypad.get(port as usize) else {
+                return 0;
+            };
+            if id == RETRO_DEVICE_ID_JOYPAD_MASK {
+                return mask as i16;
+            }
+            if id < 16 && (mask & (1u16 << id)) != 0 {
+                1
+            } else {
+                0
+            }
+        }
+        RETRO_DEVICE_ANALOG => {
+            if port != 0 {
+                return 0;
+            }
+            match index {
+                RETRO_DEVICE_INDEX_ANALOG_LEFT => match id {
+                    RETRO_DEVICE_ID_ANALOG_X => inp.analog_left.0,
+                    RETRO_DEVICE_ID_ANALOG_Y => inp.analog_left.1,
+                    _ => 0,
+                },
+                RETRO_DEVICE_INDEX_ANALOG_RIGHT => match id {
+                    RETRO_DEVICE_ID_ANALOG_X => inp.analog_right.0,
+                    RETRO_DEVICE_ID_ANALOG_Y => inp.analog_right.1,
+                    _ => 0,
+                },
+                RETRO_DEVICE_INDEX_ANALOG_BUTTON => {
+                    if id < 16 && (inp.joypad[0] & (1u16 << id)) != 0 {
+                        0x7FFF
+                    } else {
+                        0
+                    }
+                }
+                _ => 0,
+            }
+        }
+        RETRO_DEVICE_MOUSE => {
+            if port != 0 {
+                return 0;
+            }
+            match id {
+                RETRO_DEVICE_ID_MOUSE_X => inp.mouse_dx,
+                RETRO_DEVICE_ID_MOUSE_Y => inp.mouse_dy,
+                RETRO_DEVICE_ID_MOUSE_LEFT => i16::from(inp.mouse_left),
+                RETRO_DEVICE_ID_MOUSE_RIGHT => i16::from(inp.mouse_right),
+                RETRO_DEVICE_ID_MOUSE_MIDDLE => i16::from(inp.mouse_middle),
+                RETRO_DEVICE_ID_MOUSE_WHEELUP => i16::from(inp.mouse_wheel_up),
+                RETRO_DEVICE_ID_MOUSE_WHEELDOWN => i16::from(inp.mouse_wheel_down),
+                RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP => i16::from(inp.mouse_hwheel_up),
+                RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN => i16::from(inp.mouse_hwheel_down),
+                RETRO_DEVICE_ID_MOUSE_BUTTON_4 => i16::from(inp.mouse_btn4),
+                RETRO_DEVICE_ID_MOUSE_BUTTON_5 => i16::from(inp.mouse_btn5),
+                _ => 0,
+            }
+        }
+        RETRO_DEVICE_KEYBOARD => i16::from(inp.retro_keys.contains(&id)),
+        RETRO_DEVICE_POINTER => {
+            if port != 0 || index != 0 {
+                return 0;
+            }
+            match id {
+                RETRO_DEVICE_ID_POINTER_X => inp.pointer_x,
+                RETRO_DEVICE_ID_POINTER_Y => inp.pointer_y,
+                RETRO_DEVICE_ID_POINTER_PRESSED => i16::from(inp.pointer_pressed),
+                RETRO_DEVICE_ID_POINTER_COUNT => i16::from(inp.pointer_pressed),
+                _ => 0,
+            }
+        }
+        RETRO_DEVICE_LIGHTGUN => {
+            if port != 0 {
+                return 0;
+            }
+            match id {
+                RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X => inp.pointer_x,
+                RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y => inp.pointer_y,
+                RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN => i16::from(!inp.pointer_in_viewport),
+                RETRO_DEVICE_ID_LIGHTGUN_TRIGGER => i16::from(inp.mouse_left),
+                RETRO_DEVICE_ID_LIGHTGUN_RELOAD => i16::from(inp.mouse_right),
+                RETRO_DEVICE_ID_LIGHTGUN_AUX_A => i16::from(inp.mouse_middle),
+                RETRO_DEVICE_ID_LIGHTGUN_AUX_B => i16::from(inp.mouse_btn4),
+                RETRO_DEVICE_ID_LIGHTGUN_START => i16::from((inp.joypad[0] & (1 << 3)) != 0),
+                RETRO_DEVICE_ID_LIGHTGUN_SELECT => i16::from((inp.joypad[0] & (1 << 2)) != 0),
+                _ => 0,
+            }
+        }
+        _ => 0,
     }
 }
 
@@ -596,12 +688,28 @@ impl LibretroCore {
         }
     }
 
-    pub fn run_frame(&mut self, joypad_mask: u16, fast_forward: bool) -> (Vec<i16>, Vec<String>) {
+    /// Forward a keyboard event to cores that registered `RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK`.
+    pub fn send_keyboard_event(&self, down: bool, retrok: u32, character: u32, modifiers: u16) {
+        if !self.game_loaded {
+            return;
+        }
+        let cb = cb_state().lock().ok().and_then(|st| st.keyboard_cb);
+        if let Some(f) = cb {
+            // SAFETY: Callback pointer was registered by the currently loaded core.
+            unsafe { f(down, retrok as c_uint, character, modifiers) };
+        }
+    }
+
+    pub fn run_frame(
+        &mut self,
+        input: CoreInputSnapshot,
+        fast_forward: bool,
+    ) -> (Vec<i16>, Vec<String>) {
         if !self.game_loaded {
             return (Vec::new(), Vec::new());
         }
         if let Ok(mut st) = cb_state().lock() {
-            st.joypad_mask = joypad_mask;
+            st.input = input;
             st.fast_forwarding = fast_forward;
             st.audio_buf.clear();
             st.frame_updated = false;
@@ -803,7 +911,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("load_no_game {} failed: {}", name, e));
             let mut fb = Vec::new();
             for _ in 0..3 {
-                let _ = core.run_frame(0, false);
+                let _ = core.run_frame(CoreInputSnapshot::default(), false);
                 let (w, h) = core.copy_frame(&mut fb);
                 assert!(w > 0 && h > 0, "{} produced empty frame", name);
             }

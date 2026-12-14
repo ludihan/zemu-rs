@@ -11,7 +11,7 @@ use config::{AspectRatio, Config};
 use downloader::{CoreDownloader, DownloadStatus};
 use gui::effects::{BASE_GUI_H, BASE_GUI_W};
 use gui::{GuiAction, GuiState, WindowKind};
-use input::InputState;
+use input::{InputState, keycode_to_retrok, modifiers_to_retro};
 use libretro::LibretroCore;
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
@@ -413,11 +413,19 @@ impl App {
             } else {
                 1
             };
-            let mask = self.input.joypad_mask(&self.cfg.keys);
+            let snap = self.input.take_frame_snapshot(&self.cfg.keys);
             let mut last_msgs = Vec::new();
             if let Some(cr) = self.core.as_mut() {
-                for _ in 0..steps {
-                    let (audio_samples, msgs) = cr.run_frame(mask, self.fast_forward);
+                for step in 0..steps {
+                    let frame_inp = if step == 0 {
+                        snap.clone()
+                    } else {
+                        let mut repeated = snap.clone();
+                        repeated.mouse_dx = 0;
+                        repeated.mouse_dy = 0;
+                        repeated
+                    };
+                    let (audio_samples, msgs) = cr.run_frame(frame_inp, self.fast_forward);
                     if !self.fast_forward {
                         self.audio.push_samples(&audio_samples);
                     }
@@ -634,34 +642,62 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(win) = &self.window {
                     let size = win.inner_size();
-                    let vp = video::compute_viewport(
-                        size.width as usize,
-                        size.height as usize,
-                        self.gui_w,
-                        self.gui_h,
-                        self.cfg.video.aspect_ratio,
-                        true,
-                    );
-                    if vp.w > 0 && vp.h > 0 {
-                        let gx = ((position.x as i32 - vp.x as i32) * self.gui_w as i32) / vp.w as i32;
-                        let gy = ((position.y as i32 - vp.y as i32) * self.gui_h as i32) / vp.h as i32;
-                        self.gui.on_mouse_move(gx, gy);
+                    if self.gui.visible {
+                        let vp = video::compute_viewport(
+                            size.width as usize,
+                            size.height as usize,
+                            self.gui_w,
+                            self.gui_h,
+                            self.cfg.video.aspect_ratio,
+                            true,
+                        );
+                        if vp.w > 0 && vp.h > 0 {
+                            let gx = ((position.x as i32 - vp.x as i32) * self.gui_w as i32)
+                                / vp.w as i32;
+                            let gy = ((position.y as i32 - vp.y as i32) * self.gui_h as i32)
+                                / vp.h as i32;
+                            self.gui.on_mouse_move(gx, gy);
+                        }
+                    } else {
+                        let vp = video::compute_viewport(
+                            size.width as usize,
+                            size.height as usize,
+                            self.game_w as usize,
+                            self.game_h as usize,
+                            self.cfg.video.aspect_ratio,
+                            false,
+                        );
+                        self.input.on_cursor_moved(
+                            position.x,
+                            position.y,
+                            vp.x,
+                            vp.y,
+                            vp.w,
+                            vp.h,
+                        );
                     }
                 }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
-                self.gui.on_mouse_button(state == ElementState::Pressed);
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                if self.gui.visible {
+                    if button == MouseButton::Left {
+                        self.gui.on_mouse_button(pressed);
+                    }
+                } else {
+                    self.input.on_mouse_button(button, pressed);
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
-                    MouseScrollDelta::PixelDelta(p) => (p.y / 16.0).round() as i32,
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x, y),
+                    MouseScrollDelta::PixelDelta(p) => ((p.x / 16.0) as f32, (p.y / 16.0) as f32),
                 };
-                self.gui.on_scroll(lines);
+                if self.gui.visible {
+                    self.gui.on_scroll(dy.round() as i32);
+                } else {
+                    self.input.on_mouse_wheel(dx, dy);
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
@@ -672,9 +708,9 @@ impl ApplicationHandler for App {
                 if pressed && self.gui.visible && self.input.rebinding.is_some() {
                     if code == KeyCode::Escape {
                         self.input.rebinding = None;
-                    } else if let Some(btn) = self.input.apply_rebind(code, &mut self.cfg.keys) {
+                    } else if let Some(target) = self.input.apply_rebind(code, &mut self.cfg.keys) {
                         self.cfg.save();
-                        self.show_osd(format!("BOUND {}", btn.label()));
+                        self.show_osd(format!("BOUND P{} {}", target.port + 1, target.button.label()));
                     }
                     return;
                 }
@@ -770,6 +806,26 @@ impl ApplicationHandler for App {
                 }
 
                 self.input.set_key(code, pressed);
+
+                // Forward keyboard events to cores using RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK
+                if !self.gui.visible {
+                    if let (Some(cr), Some(retrok)) = (self.core.as_ref(), keycode_to_retrok(code)) {
+                        let ch_u32 = match &event.logical_key {
+                            Key::Character(s) => s.chars().next().map(|c| c as u32).unwrap_or(0),
+                            Key::Named(NamedKey::Space) => b' ' as u32,
+                            Key::Named(NamedKey::Enter) => b'\r' as u32,
+                            Key::Named(NamedKey::Backspace) => 8,
+                            Key::Named(NamedKey::Tab) => 9,
+                            _ => 0,
+                        };
+                        cr.send_keyboard_event(
+                            pressed,
+                            retrok,
+                            ch_u32,
+                            modifiers_to_retro(self.modifiers),
+                        );
+                    }
+                }
             }
             WindowEvent::RedrawRequested => {
                 self.step_and_render(event_loop);

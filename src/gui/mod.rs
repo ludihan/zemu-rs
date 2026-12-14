@@ -4,7 +4,7 @@ pub mod font;
 
 use crate::config::{AspectRatio, Config, GuiEffect, VideoFilter};
 use crate::downloader::{CoreDownloader, DownloadStatus, RemoteCore, core_extension};
-use crate::input::{InputState, JoypadButton, binding_for, short_key_label};
+use crate::input::{InputState, JoypadButton, RebindTarget, binding_for, short_key_label};
 use crate::libretro::LibretroCore;
 use canvas::{Canvas, point_in};
 use effects::{BASE_GUI_H, BASE_GUI_W, BackgroundEffects};
@@ -150,6 +150,8 @@ pub struct GuiState {
 
     // GUI OPT color slider tab (0=WIN, 1=TITLE, 2=BACK)
     gui_color_tab: u8,
+    // CONFIG -> INPUT tab (0=#1 P1, 1=#2 P2, 2=EXT L2/R2/L3/R3)
+    input_tab: u8,
 
     // Focused text field
     focused_field: TextField,
@@ -198,6 +200,7 @@ impl GuiState {
             cheat_sel: 0,
             core_opt_scroll: 0,
             gui_color_tab: 0,
+            input_tab: 0,
             focused_field: TextField::None,
             pending_actions: Vec::new(),
         }
@@ -1458,28 +1461,75 @@ impl GuiState {
         cfg: &mut Config,
         input: &mut InputState,
     ) {
-        c.draw_text(x + 8, y + 18, "KEYS:", c.pal.text);
-
-        for (i, btn) in JoypadButton::ALL.iter().enumerate() {
-            let col = (i / 6) as i32;
-            let row = (i % 6) as i32;
-            let bx = x + 8 + col * 102;
-            let by = y + 29 + row * 15;
-            c.draw_text(bx, by + 3, btn.label(), c.pal.text);
-            let key_label = if input.rebinding == Some(*btn) {
-                "---".into()
-            } else {
-                short_key_label(binding_for(&cfg.keys, *btn))
-            };
-            let kx = bx + 42;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, kx, by, 52, 11);
-            c.fill_rect(kx, by, 52, 11, c.pal.input_bg);
-            if hov {
-                c.rect_outline(kx, by, 52, 11, c.pal.list_sel);
-            }
-            c.draw_text_clipped_flat(kx + 4, by + 3, 7, &key_label, c.pal.text_green);
+        // Classic #1 / #2 / EXT tabs across top of INPUT window
+        let tabs = [("#1", 0u8), ("#2", 1u8), ("EXT", 2u8)];
+        for (i, (lbl, tid)) in tabs.iter().enumerate() {
+            let tx = x + 6 + (i as i32) * 32;
+            let ty = y + 14;
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, tx, ty, 28, 11);
+            c.draw_button(tx, ty, 28, 11, lbl, hov, self.input_tab == *tid);
             if hov && self.mouse_clicked {
-                input.rebinding = Some(*btn);
+                self.input_tab = *tid;
+                input.rebinding = None;
+            }
+        }
+        c.divider(x + 6, y + 27, w - 12);
+
+        if self.input_tab == 2 {
+            c.draw_text(x + 8, y + 32, "EXTRA BUTTONS (P1):", c.pal.text);
+            for (i, btn) in JoypadButton::EXTRA_4.iter().enumerate() {
+                let col = (i / 2) as i32;
+                let row = (i % 2) as i32;
+                let bx = x + 8 + col * 102;
+                let by = y + 44 + row * 15;
+                c.draw_text(bx, by + 3, btn.label(), c.pal.text);
+                let target = RebindTarget {
+                    port: 0,
+                    button: *btn,
+                };
+                let key_label = if input.rebinding == Some(target) {
+                    "---".into()
+                } else {
+                    short_key_label(binding_for(&cfg.keys, 0, *btn))
+                };
+                let kx = bx + 42;
+                let hov = interactive && point_in(self.mouse_x, self.mouse_y, kx, by, 52, 11);
+                c.fill_rect(kx, by, 52, 11, c.pal.input_bg);
+                if hov {
+                    c.rect_outline(kx, by, 52, 11, c.pal.list_sel);
+                }
+                c.draw_text_clipped_flat(kx + 4, by + 3, 7, &key_label, c.pal.text_green);
+                if hov && self.mouse_clicked {
+                    input.rebinding = Some(target);
+                }
+            }
+            c.draw_text(x + 8, y + 80, "ANALOG L: P1 D-PAD", c.pal.text_dim);
+            c.draw_text(x + 8, y + 90, "ANALOG R: NUMPAD 2/4/6/8", c.pal.text_dim);
+            c.draw_text(x + 8, y + 100, "KB/MOUSE/GUN/TOUCH: AUTO", c.pal.text_green);
+        } else {
+            let port = self.input_tab;
+            for (i, btn) in JoypadButton::STANDARD_12.iter().enumerate() {
+                let col = (i / 6) as i32;
+                let row = (i % 6) as i32;
+                let bx = x + 8 + col * 102;
+                let by = y + 32 + row * 15;
+                c.draw_text(bx, by + 3, btn.label(), c.pal.text);
+                let target = RebindTarget { port, button: *btn };
+                let key_label = if input.rebinding == Some(target) {
+                    "---".into()
+                } else {
+                    short_key_label(binding_for(&cfg.keys, port, *btn))
+                };
+                let kx = bx + 42;
+                let hov = interactive && point_in(self.mouse_x, self.mouse_y, kx, by, 52, 11);
+                c.fill_rect(kx, by, 52, 11, c.pal.input_bg);
+                if hov {
+                    c.rect_outline(kx, by, 52, 11, c.pal.list_sel);
+                }
+                c.draw_text_clipped_flat(kx + 4, by + 3, 7, &key_label, c.pal.text_green);
+                if hov && self.mouse_clicked {
+                    input.rebinding = Some(target);
+                }
             }
         }
 
@@ -1494,14 +1544,19 @@ impl GuiState {
         }
 
         // Classic deep-navy floating prompt modal when waiting for key capture
-        if let Some(btn) = input.rebinding {
+        if let Some(target) = input.rebinding {
             let pw = 148;
             let ph = 38;
             let px = x + (w - pw) / 2;
             let py = y + (h - ph) / 2;
             c.fill_rect(px, py, pw, ph, 0x0000_0048);
             c.rect_outline(px, py, pw, ph, c.pal.win_hi);
-            c.draw_text_flat(px + 6, py + 6, &format!("ENTER KEY FOR {}", btn.label()), c.pal.text);
+            c.draw_text_flat(
+                px + 6,
+                py + 6,
+                &format!("ENTER KEY FOR P{} {}", target.port + 1, target.button.label()),
+                c.pal.text,
+            );
             c.draw_text_flat(px + 6, py + 16, "OR BUTTON TO USE", c.pal.text);
             c.draw_text_flat(px + 6, py + 26, "(ESC TO CANCEL)", c.pal.text_dim);
         }
