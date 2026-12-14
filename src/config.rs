@@ -130,18 +130,18 @@ impl Default for GuiOptions {
         Self {
             effect: GuiEffect::Snow,
             shadow: true,
-            transparent: true,
+            transparent: false,
             custom_cursor: true,
             show_clock: true,
-            win_r: 8,
-            win_g: 8,
-            win_b: 25,
-            title_r: 0,
-            title_g: 10,
-            title_b: 31,
+            win_r: 4,
+            win_g: 4,
+            win_b: 23,
+            title_r: 12,
+            title_g: 12,
+            title_b: 16,
             bg_r: 10,
-            bg_g: 15,
-            bg_b: 31,
+            bg_g: 7,
+            bg_b: 22,
         }
     }
 }
