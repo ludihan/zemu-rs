@@ -5,6 +5,7 @@ use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct CoreOption {
@@ -176,10 +177,30 @@ impl CallbackState {
 }
 
 static CB_STATE: OnceLock<Mutex<CallbackState>> = OnceLock::new();
+static START_TIME: OnceLock<Instant> = OnceLock::new();
 
 fn cb_state() -> &'static Mutex<CallbackState> {
     CB_STATE.get_or_init(|| Mutex::new(CallbackState::default()))
 }
+
+unsafe extern "C" fn cb_log_noop(_level: c_int, _fmt: *const c_char) {}
+
+unsafe extern "C" fn cb_perf_get_time_usec() -> i64 {
+    let start = START_TIME.get_or_init(Instant::now);
+    start.elapsed().as_micros() as i64
+}
+
+unsafe extern "C" fn cb_perf_get_cpu_features() -> u64 {
+    0
+}
+
+unsafe extern "C" fn cb_perf_get_counter() -> u64 {
+    let start = START_TIME.get_or_init(Instant::now);
+    start.elapsed().as_nanos() as u64
+}
+
+unsafe extern "C" fn cb_perf_noop_ptr(_counter: *mut c_void) {}
+unsafe extern "C" fn cb_perf_noop() {}
 
 unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
     let Ok(mut st) = cb_state().lock() else {
@@ -227,7 +248,24 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
                     .push("CORE REQUIRES OPENGL HW RENDER".into());
                 false
             }
-            RETRO_ENVIRONMENT_GET_LOG_INTERFACE => false,
+            RETRO_ENVIRONMENT_GET_LOG_INTERFACE => ffi::write_out(
+                data,
+                retro_log_callback {
+                    log: Some(cb_log_noop),
+                },
+            ),
+            RETRO_ENVIRONMENT_GET_PERF_INTERFACE => ffi::write_out(
+                data,
+                retro_perf_callback {
+                    get_time_usec: Some(cb_perf_get_time_usec),
+                    get_cpu_features: Some(cb_perf_get_cpu_features),
+                    get_perf_counter: Some(cb_perf_get_counter),
+                    perf_register: Some(cb_perf_noop_ptr),
+                    perf_start: Some(cb_perf_noop_ptr),
+                    perf_stop: Some(cb_perf_noop_ptr),
+                    perf_log: Some(cb_perf_noop),
+                },
+            ),
             RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => true,
             RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => {
                 if let Some(val) = ffi::read_in::<bool>(data) {
@@ -266,8 +304,22 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 }
                 false
             }
+            RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL => {
+                if let Some(opts) = ffi::parse_core_options_v1_intl(data) {
+                    st.install_options(opts);
+                    return true;
+                }
+                false
+            }
             RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => {
                 if let Some(opts) = ffi::parse_core_options_v2(data) {
+                    st.install_options(opts);
+                    return true;
+                }
+                false
+            }
+            RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL => {
+                if let Some(opts) = ffi::parse_core_options_v2_intl(data) {
                     st.install_options(opts);
                     return true;
                 }
@@ -497,6 +549,7 @@ impl LibretroCore {
         }
 
         self.apply_av_info();
+        self.api.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
         self.game_loaded = true;
         self.game_path = Some(rom_path.to_path_buf());
         self.cheats.clear();
@@ -519,6 +572,7 @@ impl LibretroCore {
             return Err("CORE REJECTED CONTENTLESS START".into());
         }
         self.apply_av_info();
+        self.api.set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
         self.game_loaded = true;
         self.game_path = None;
         self.cheats.clear();
@@ -723,5 +777,37 @@ impl LibretroCore {
 impl Drop for LibretroCore {
     fn drop(&mut self) {
         self.unload_game();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_installed_contentless_cores_boot_cleanly() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let cores_dir = PathBuf::from(&home).join(".config/zemu/cores");
+        let sys_dir = PathBuf::from(&home).join(".config/zemu/system");
+        let save_dir = PathBuf::from(&home).join(".config/zemu/saves");
+
+        for name in ["2048_libretro.so", "dosbox_pure_libretro.so", "vice_x64_libretro.so"] {
+            let path = cores_dir.join(name);
+            if !path.exists() {
+                continue;
+            }
+            let mut core = LibretroCore::load(&path, &sys_dir, &save_dir, false)
+                .unwrap_or_else(|e| panic!("load {} failed: {}", name, e));
+            assert!(core.supports_no_game(), "{} should support no-game", name);
+            core.load_no_game()
+                .unwrap_or_else(|e| panic!("load_no_game {} failed: {}", name, e));
+            let mut fb = Vec::new();
+            for _ in 0..3 {
+                let _ = core.run_frame(0, false);
+                let (w, h) = core.copy_frame(&mut fb);
+                assert!(w > 0 && h > 0, "{} produced empty frame", name);
+            }
+            eprintln!("[ok] {} booted and ran 3 frames cleanly", name);
+        }
     }
 }

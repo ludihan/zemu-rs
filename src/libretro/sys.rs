@@ -40,6 +40,7 @@ pub const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: c_uint = 17;
 pub const RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME: c_uint = 18;
 pub const RETRO_ENVIRONMENT_GET_LIBRETRO_PATH: c_uint = 19;
 pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: c_uint = 27;
+pub const RETRO_ENVIRONMENT_GET_PERF_INTERFACE: c_uint = 28;
 pub const RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY: c_uint = 30;
 pub const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: c_uint = 31;
 pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: c_uint = 32;
@@ -148,6 +149,13 @@ pub struct retro_core_option_v2_definition {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct retro_core_options_intl {
+    pub us: *const retro_core_option_definition,
+    pub local: *const retro_core_option_definition,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct retro_core_options_v2 {
     pub categories: *const c_void,
     pub definitions: *const retro_core_option_v2_definition,
@@ -155,8 +163,27 @@ pub struct retro_core_options_v2 {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct retro_core_options_v2_intl {
+    pub us: *const retro_core_options_v2,
+    pub local: *const retro_core_options_v2,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct retro_log_callback {
-    pub log: Option<unsafe extern "C" fn(level: c_int, fmt: *const c_char, ...)>,
+    pub log: Option<unsafe extern "C" fn(level: c_int, fmt: *const c_char)>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct retro_perf_callback {
+    pub get_time_usec: Option<unsafe extern "C" fn() -> i64>,
+    pub get_cpu_features: Option<unsafe extern "C" fn() -> u64>,
+    pub get_perf_counter: Option<unsafe extern "C" fn() -> u64>,
+    pub perf_register: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub perf_start: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub perf_stop: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub perf_log: Option<unsafe extern "C" fn()>,
 }
 
 // Callback types

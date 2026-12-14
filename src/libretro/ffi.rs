@@ -57,15 +57,16 @@ pub unsafe fn read_cstr(ptr: *const c_char) -> Option<String> {
 }
 
 /// Safely view an incoming libretro video framebuffer as a byte slice (`height * pitch` bytes).
+/// Rejects null and `RETRO_HW_FRAME_BUFFER_VALID` (`-1`).
 ///
 /// # Safety
-/// `data` must be null or point to at least `height * pitch` readable bytes.
+/// `data` must be null, `-1`, or point to at least `height * pitch` readable bytes.
 pub unsafe fn video_bytes_slice<'a>(
     data: *const c_void,
     height: usize,
     pitch: usize,
 ) -> Option<&'a [u8]> {
-    if data.is_null() || height == 0 || pitch == 0 {
+    if data.is_null() || data as usize == usize::MAX || height == 0 || pitch == 0 {
         return None;
     }
     let total = height.checked_mul(pitch)?;
@@ -214,6 +215,32 @@ pub unsafe fn parse_core_options_v2(data: *const c_void) -> Option<Vec<RawCoreOp
     Some(out)
 }
 
+/// Parse `RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL` into safe Rust structs.
+///
+/// # Safety
+/// `data` must be null or point to a valid `retro_core_options_intl` struct.
+pub unsafe fn parse_core_options_v1_intl(data: *const c_void) -> Option<Vec<RawCoreOption>> {
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees `data` points to `retro_core_options_intl`.
+    let intl = unsafe { &*(data as *const retro_core_options_intl) };
+    unsafe { parse_core_options_v1(intl.us as *const c_void) }
+}
+
+/// Parse `RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL` into safe Rust structs.
+///
+/// # Safety
+/// `data` must be null or point to a valid `retro_core_options_v2_intl` struct.
+pub unsafe fn parse_core_options_v2_intl(data: *const c_void) -> Option<Vec<RawCoreOption>> {
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees `data` points to `retro_core_options_v2_intl`.
+    let intl = unsafe { &*(data as *const retro_core_options_v2_intl) };
+    unsafe { parse_core_options_v2(intl.us as *const c_void) }
+}
+
 /// Answer a `RETRO_ENVIRONMENT_GET_VARIABLE` query via a safe key-lookup closure.
 ///
 /// # Safety
@@ -252,6 +279,7 @@ pub struct RawCoreApi {
     retro_set_audio_sample_batch: unsafe extern "C" fn(retro_audio_sample_batch_t),
     retro_set_input_poll: unsafe extern "C" fn(retro_input_poll_t),
     retro_set_input_state: unsafe extern "C" fn(retro_input_state_t),
+    retro_set_controller_port_device: Option<unsafe extern "C" fn(c_uint, c_uint)>,
     retro_reset: unsafe extern "C" fn(),
     retro_run: unsafe extern "C" fn(),
     retro_serialize_size: unsafe extern "C" fn() -> usize,
@@ -325,6 +353,12 @@ impl RawCoreApi {
                 b"retro_set_input_state\0",
                 unsafe extern "C" fn(retro_input_state_t)
             );
+            let retro_set_controller_port_device = lib
+                .get::<unsafe extern "C" fn(c_uint, c_uint)>(
+                    b"retro_set_controller_port_device\0",
+                )
+                .ok()
+                .map(|s| *s);
             let retro_reset = load_sym!(b"retro_reset\0", unsafe extern "C" fn());
             let retro_run = load_sym!(b"retro_run\0", unsafe extern "C" fn());
             let retro_serialize_size =
@@ -370,6 +404,7 @@ impl RawCoreApi {
                 retro_set_audio_sample_batch,
                 retro_set_input_poll,
                 retro_set_input_state,
+                retro_set_controller_port_device,
                 retro_reset,
                 retro_run,
                 retro_serialize_size,
@@ -472,6 +507,13 @@ impl RawCoreApi {
     pub fn load_no_game(&self) -> bool {
         // SAFETY: Passing NULL to `retro_load_game` is valid per libretro spec for contentless cores.
         unsafe { (self.retro_load_game)(std::ptr::null()) }
+    }
+
+    pub fn set_controller_port_device(&self, port: u32, device: u32) {
+        if let Some(f) = self.retro_set_controller_port_device {
+            // SAFETY: Standard libretro controller port assignment.
+            unsafe { f(port as c_uint, device as c_uint) };
+        }
     }
 
     pub fn unload_game(&self) {
