@@ -430,24 +430,25 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Classic compact 8x9 tailless shaded retro pixel arrow cursor with subtle 1px shadow.
+    /// Classic compact 9x10 warm-shaded retro dart pointer with high contrast against the blue UI.
     pub fn draw_cursor(&mut self, mx: i32, my: i32) {
-        const CURSOR: [&str; 9] = [
-            "X.......",
-            "XX......",
-            "XWX.....",
-            "XWWX....",
-            "XWWLX...",
-            "XWWLLX..",
-            "XWWLXXXX",
-            "XWXX....",
-            "XX......",
+        const CURSOR: [&str; 10] = [
+            "X........",
+            "XX.......",
+            "XHX......",
+            "XHMX.....",
+            "XHMMX....",
+            "XHMMDX...",
+            "XHMMMDX..",
+            "XHMMMDXXX",
+            "XHMXXX...",
+            "XX.......",
         ];
         if self.shadow {
             for (ry, row) in CURSOR.iter().enumerate() {
                 for (rx, ch) in row.chars().enumerate() {
                     if ch != '.' {
-                        self.blend_pixel(mx + rx as i32 + 1, my + ry as i32 + 1, 0x0000_0000, 84);
+                        self.blend_pixel(mx + rx as i32 + 1, my + ry as i32 + 1, 0x0000_0000, 96);
                     }
                 }
             }
@@ -457,9 +458,10 @@ impl<'a> Canvas<'a> {
                 let px = mx + rx as i32;
                 let py = my + ry as i32;
                 match ch {
-                    'X' => self.put_pixel(px, py, 0x000A_0E1C),
-                    'W' => self.put_pixel(px, py, 0x00FF_FFFF),
-                    'L' => self.put_pixel(px, py, 0x00C4_D4F6),
+                    'X' => self.put_pixel(px, py, 0x001C_080A),
+                    'H' => self.put_pixel(px, py, 0x00FF_F2DC),
+                    'M' => self.put_pixel(px, py, 0x00FF_A470),
+                    'D' => self.put_pixel(px, py, 0x00DC_5444),
                     _ => {}
                 }
             }
