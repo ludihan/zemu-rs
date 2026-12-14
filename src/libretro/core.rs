@@ -161,6 +161,11 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
             }
             false
         }
+        RETRO_ENVIRONMENT_SET_HW_RENDER => {
+            st.osd_messages
+                .push("CORE REQUIRES OPENGL HW RENDER".into());
+            false
+        }
         RETRO_ENVIRONMENT_GET_LOG_INTERFACE => false,
         RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => true,
         RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => {
