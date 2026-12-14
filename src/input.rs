@@ -1,4 +1,5 @@
 use crate::config::KeyBindings;
+use crate::gamepad::PadSnapshot;
 use crate::libretro::sys::{RETROKMOD_ALT, RETROKMOD_CTRL, RETROKMOD_META, RETROKMOD_SHIFT};
 use std::collections::HashSet;
 use winit::keyboard::{KeyCode, ModifiersState};
@@ -232,37 +233,49 @@ impl InputState {
         }
     }
 
-    /// Build a full input snapshot for the current frame and consume per-frame deltas/wheel events.
-    pub fn take_frame_snapshot(&mut self, bindings: &KeyBindings) -> CoreInputSnapshot {
-        let p1 = self.joypad_mask_p1(bindings);
-        let p2 = self.joypad_mask_p2(bindings);
+    /// Build a full input snapshot for the current frame, merging keyboard/mouse and physical gamepads.
+    pub fn take_frame_snapshot(
+        &mut self,
+        bindings: &KeyBindings,
+        pads: [PadSnapshot; 2],
+    ) -> CoreInputSnapshot {
+        let p1 = self.joypad_mask_p1(bindings) | pads[0].buttons;
+        let p2 = self.joypad_mask_p2(bindings) | pads[1].buttons;
 
-        // Mirror P1 D-pad onto left analog stick for cores expecting analog movement (N64/PS1)
-        let mut lx: i16 = 0;
-        let mut ly: i16 = 0;
-        if (p1 & JoypadButton::Left.bit()) != 0 {
-            lx = -32767;
-        } else if (p1 & JoypadButton::Right.bit()) != 0 {
-            lx = 32767;
+        // Mirror P1 D-pad onto left analog stick, or use physical gamepad stick if deflected
+        let mut lx: i16 = pads[0].analog_left.0;
+        let mut ly: i16 = pads[0].analog_left.1;
+        if lx == 0 {
+            if (p1 & JoypadButton::Left.bit()) != 0 {
+                lx = -32767;
+            } else if (p1 & JoypadButton::Right.bit()) != 0 {
+                lx = 32767;
+            }
         }
-        if (p1 & JoypadButton::Up.bit()) != 0 {
-            ly = -32767;
-        } else if (p1 & JoypadButton::Down.bit()) != 0 {
-            ly = 32767;
+        if ly == 0 {
+            if (p1 & JoypadButton::Up.bit()) != 0 {
+                ly = -32767;
+            } else if (p1 & JoypadButton::Down.bit()) != 0 {
+                ly = 32767;
+            }
         }
 
-        // Right analog stick on Numpad 4/6/8/2
-        let mut rx: i16 = 0;
-        let mut ry: i16 = 0;
-        if self.pressed_keys.contains(&KeyCode::Numpad4) {
-            rx = -32767;
-        } else if self.pressed_keys.contains(&KeyCode::Numpad6) {
-            rx = 32767;
+        // Right analog stick from physical gamepad or Numpad 4/6/8/2
+        let mut rx: i16 = pads[0].analog_right.0;
+        let mut ry: i16 = pads[0].analog_right.1;
+        if rx == 0 {
+            if self.pressed_keys.contains(&KeyCode::Numpad4) {
+                rx = -32767;
+            } else if self.pressed_keys.contains(&KeyCode::Numpad6) {
+                rx = 32767;
+            }
         }
-        if self.pressed_keys.contains(&KeyCode::Numpad8) {
-            ry = -32767;
-        } else if self.pressed_keys.contains(&KeyCode::Numpad2) {
-            ry = 32767;
+        if ry == 0 {
+            if self.pressed_keys.contains(&KeyCode::Numpad8) {
+                ry = -32767;
+            } else if self.pressed_keys.contains(&KeyCode::Numpad2) {
+                ry = 32767;
+            }
         }
 
         let retro_keys: HashSet<u32> = self
