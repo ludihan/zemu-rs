@@ -268,6 +268,14 @@ impl LibretroCore {
         }
     }
 
+    pub fn has_keyboard_callback(&self) -> bool {
+        self.game_loaded
+            && cb_state()
+                .lock()
+                .map(|st| st.keyboard_cb.is_some())
+                .unwrap_or(false)
+    }
+
     /// Forward a keyboard event to cores that registered `RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK`.
     pub fn send_keyboard_event(&self, down: bool, retrok: u32, character: u32, modifiers: u16) {
         if !self.game_loaded {

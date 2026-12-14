@@ -269,14 +269,24 @@ impl ApplicationHandler for App {
                     }
                 }
 
-                if code == KeyCode::Tab {
+                let kb_core = self
+                    .core
+                    .as_ref()
+                    .is_some_and(|c| c.has_keyboard_callback());
+
+                if code == KeyCode::Tab && (!kb_core || self.modifiers.alt_key() || !pressed) {
                     self.fast_forward = pressed && !self.gui.visible;
-                    return;
+                    if !kb_core || self.modifiers.alt_key() {
+                        return;
+                    }
                 }
                 if code == KeyCode::Backspace {
                     if !pressed {
                         self.rewinding = false;
-                    } else if !self.gui.visible && self.cfg.speed.rewind_enabled {
+                    } else if !self.gui.visible
+                        && self.cfg.speed.rewind_enabled
+                        && (!kb_core || self.modifiers.alt_key())
+                    {
                         self.rewinding = true;
                         self.audio.clear();
                         return;
