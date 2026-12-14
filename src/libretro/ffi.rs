@@ -657,6 +657,29 @@ impl RawCoreApi {
         unsafe { (self.retro_unserialize)(data.as_ptr() as *const c_void, data.len()) }
     }
 
+    pub fn read_system_ram(&self) -> Option<Vec<u8>> {
+        // SAFETY: Core owns system RAM buffer of `size` bytes when non-null and `size > 0`.
+        let size = unsafe { (self.retro_get_memory_size)(RETRO_MEMORY_SYSTEM_RAM) };
+        let ptr = unsafe { (self.retro_get_memory_data)(RETRO_MEMORY_SYSTEM_RAM) };
+        if size == 0 || ptr.is_null() {
+            return None;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, size) };
+        Some(bytes.to_vec())
+    }
+
+    pub fn poke_system_ram(&self, addr: usize, val: u8) -> bool {
+        // SAFETY: Bounds-checked single-byte write into core-owned `RETRO_MEMORY_SYSTEM_RAM`.
+        let size = unsafe { (self.retro_get_memory_size)(RETRO_MEMORY_SYSTEM_RAM) };
+        let ptr = unsafe { (self.retro_get_memory_data)(RETRO_MEMORY_SYSTEM_RAM) };
+        if ptr.is_null() || addr >= size {
+            return false;
+        }
+        let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, size) };
+        slice[addr] = val;
+        true
+    }
+
     pub fn read_sram(&self) -> Option<Vec<u8>> {
         // SAFETY: Core owns SRAM buffer of `size` bytes when non-null and `size > 0`.
         let size = unsafe { (self.retro_get_memory_size)(RETRO_MEMORY_SAVE_RAM) };

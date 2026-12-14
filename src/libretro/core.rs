@@ -1004,6 +1004,20 @@ impl LibretroCore {
         self.state_path(slot).map(|p| p.exists()).unwrap_or(false)
     }
 
+    pub fn read_system_ram(&self) -> Option<Vec<u8>> {
+        if !self.game_loaded {
+            return None;
+        }
+        self.api.read_system_ram()
+    }
+
+    pub fn poke_system_ram(&self, addr: usize, val: u8) -> bool {
+        if !self.game_loaded {
+            return false;
+        }
+        self.api.poke_system_ram(addr, val)
+    }
+
     pub fn save_sram(&self) {
         if !self.game_loaded {
             return;
