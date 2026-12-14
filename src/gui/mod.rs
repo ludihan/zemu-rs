@@ -147,6 +147,9 @@ pub struct GuiState {
     // Core options scroll
     core_opt_scroll: usize,
 
+    // GUI OPT color slider tab (0=WIN, 1=TITLE, 2=BACK)
+    gui_color_tab: u8,
+
     // Focused text field
     focused_field: TextField,
 
@@ -193,6 +196,7 @@ impl GuiState {
             cheat_scroll: 0,
             cheat_sel: 0,
             core_opt_scroll: 0,
+            gui_color_tab: 0,
             focused_field: TextField::None,
             pending_actions: Vec::new(),
         }
@@ -1898,47 +1902,49 @@ impl GuiState {
         }
 
         c.divider(x + 8, y + 67, w - 16);
-        c.draw_text(x + 8, y + 72, "WINDOW COLOR (R/G/B):", c.pal.text_dim);
-        let sw = (w - 34).max(40);
+        // Classic WIN / TITLE / BACK color selector tabs
+        let tabs = [("WIN", 0u8), ("TITLE", 1u8), ("BACK", 2u8)];
+        for (i, (lbl, tab_id)) in tabs.iter().enumerate() {
+            let bx = x + 8 + (i as i32) * 44;
+            let by = y + 73;
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 40, 11);
+            c.draw_button(bx, by, 40, 11, lbl, hov, self.gui_color_tab == *tab_id);
+            if hov && self.mouse_clicked {
+                self.gui_color_tab = *tab_id;
+            }
+        }
+
+        let (cur_r, cur_g, cur_b) = match self.gui_color_tab {
+            1 => (cfg.gui.title_r, cfg.gui.title_g, cfg.gui.title_b),
+            2 => (cfg.gui.bg_r, cfg.gui.bg_g, cfg.gui.bg_b),
+            _ => (cfg.gui.win_r, cfg.gui.win_g, cfg.gui.win_b),
+        };
+
+        let sw = (w - 48).max(40);
         let sliders = [
-            ("R", y + 81, cfg.gui.win_r, 0x00E8_4848),
-            ("G", y + 91, cfg.gui.win_g, 0x0048_E858),
-            ("B", y + 101, cfg.gui.win_b, 0x0058_88FF),
+            ("R", y + 90, cur_r, 0x00E8_3838),
+            ("G", y + 104, cur_g, 0x0038_E848),
+            ("B", y + 118, cur_b, 0x0040_78FF),
         ];
         for (idx, (lbl, sy, val, col)) in sliders.iter().enumerate() {
             c.draw_text(x + 8, *sy, lbl, c.pal.text);
             c.draw_slider(x + 18, *sy, sw, *val as u32, 31, *col);
+            c.draw_text(x + 22 + sw, *sy, &format!("{:02}", val), c.pal.text_dim);
             if interactive
                 && self.mouse_down
                 && point_in(self.mouse_x, self.mouse_y, x + 16, *sy - 1, sw + 4, 9)
             {
                 let v = (((self.mouse_x - (x + 18)).clamp(0, sw) * 31) / sw.max(1)) as u8;
-                match idx {
-                    0 => cfg.gui.win_r = v,
-                    1 => cfg.gui.win_g = v,
-                    _ => cfg.gui.win_b = v,
-                }
-            }
-        }
-
-        c.draw_text(x + 8, y + 114, "BG COLOR (R/G/B):", c.pal.text_dim);
-        let bg_sliders = [
-            ("R", y + 123, cfg.gui.bg_r, 0x00E8_4848),
-            ("G", y + 133, cfg.gui.bg_g, 0x0048_E858),
-            ("B", y + 143, cfg.gui.bg_b, 0x0058_88FF),
-        ];
-        for (idx, (lbl, sy, val, col)) in bg_sliders.iter().enumerate() {
-            c.draw_text(x + 8, *sy, lbl, c.pal.text);
-            c.draw_slider(x + 18, *sy, sw, *val as u32, 31, *col);
-            if interactive
-                && self.mouse_down
-                && point_in(self.mouse_x, self.mouse_y, x + 16, *sy - 1, sw + 4, 9)
-            {
-                let v = (((self.mouse_x - (x + 18)).clamp(0, sw) * 31) / sw.max(1)) as u8;
-                match idx {
-                    0 => cfg.gui.bg_r = v,
-                    1 => cfg.gui.bg_g = v,
-                    _ => cfg.gui.bg_b = v,
+                match (self.gui_color_tab, idx) {
+                    (0, 0) => cfg.gui.win_r = v,
+                    (0, 1) => cfg.gui.win_g = v,
+                    (0, _) => cfg.gui.win_b = v,
+                    (1, 0) => cfg.gui.title_r = v,
+                    (1, 1) => cfg.gui.title_g = v,
+                    (1, _) => cfg.gui.title_b = v,
+                    (_, 0) => cfg.gui.bg_r = v,
+                    (_, 1) => cfg.gui.bg_g = v,
+                    (_, _) => cfg.gui.bg_b = v,
                 }
             }
         }

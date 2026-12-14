@@ -2,19 +2,16 @@ use super::font::{CHAR_H, CHAR_W, draw_text_on_buf, text_width};
 use crate::config::GuiOptions;
 
 pub struct Palette {
-    pub win_top: u32,
-    pub win_bot: u32,
-    pub title_top: u32,
-    pub title_bot: u32,
-    pub title_inactive_top: u32,
-    pub title_inactive_bot: u32,
+    pub win_bg: u32,
+    pub title_bg: u32,
+    pub title_inactive: u32,
     pub win_hi: u32,
+    pub win_hi2: u32,
     pub win_lo: u32,
+    pub win_lo2: u32,
     pub outer_border: u32,
-    pub btn_top: u32,
-    pub btn_bot: u32,
-    pub btn_hover_top: u32,
-    pub btn_hover_bot: u32,
+    pub btn_bg: u32,
+    pub btn_hover: u32,
     pub btn_active: u32,
     pub input_bg: u32,
     pub list_bg: u32,
@@ -26,57 +23,54 @@ pub struct Palette {
     pub text_red: u32,
     pub bar_top: u32,
     pub bar_bot: u32,
+    pub btn_hover_top: u32,
+    pub btn_hover_bot: u32,
 }
 
 impl Palette {
     pub fn from_options(opts: &GuiOptions) -> Self {
-        let r = (opts.win_r as u32) * 8;
-        let g = (opts.win_g as u32) * 8;
-        let b = (opts.win_b as u32) * 8;
+        let wr = (opts.win_r as u32) * 8;
+        let wg = (opts.win_g as u32) * 8;
+        let wb = (opts.win_b as u32) * 8;
+
+        let tr = (opts.title_r as u32) * 8;
+        let tg = (opts.title_g as u32) * 8;
+        let tb = (opts.title_b as u32) * 8;
+
         let rgb = |rr: u32, gg: u32, bb: u32| -> u32 {
             (rr.min(255) << 16) | (gg.min(255) << 8) | bb.min(255)
         };
+
+        let win_bg = rgb(wr, wg, wb);
+        let bar = rgb(wr + 8, wg + 8, wb + 12);
+        let hov = rgb(wr + 36, wg + 40, wb + 48);
+
         Self {
-            win_top: rgb(r + 14, g + 16, b + 28),
-            win_bot: rgb(r * 3 / 4, g * 3 / 4, b * 4 / 5 + 8),
-            title_top: rgb(r + 42, g + 50, b + 82),
-            title_bot: rgb(r + 14, g + 18, b + 40),
-            title_inactive_top: rgb(r + 18, g + 20, b + 36),
-            title_inactive_bot: rgb(r + 4, g + 6, b + 18),
-            win_hi: rgb(r + 92, g + 102, b + 132),
-            win_lo: rgb(r / 3 + 4, g / 3 + 6, b / 2 + 12),
-            outer_border: rgb(r / 6 + 4, g / 6 + 6, b / 5 + 14),
-            btn_top: rgb(r + 32, g + 38, b + 60),
-            btn_bot: rgb(r + 8, g + 12, b + 28),
-            btn_hover_top: rgb(r + 56, g + 68, b + 104),
-            btn_hover_bot: rgb(r + 26, g + 34, b + 64),
-            btn_active: rgb(r / 2 + 8, g / 2 + 12, b / 2 + 24),
-            input_bg: rgb(r / 4 + 4, g / 4 + 6, b / 3 + 12),
-            list_bg: rgb(r / 3 + 6, g / 3 + 8, b / 2 + 16),
-            list_sel: rgb(r + 56, g + 70, b + 112),
-            text: 0x00F0_F4FF,
-            text_dim: 0x00A4_B0D8,
-            text_accent: 0x00FF_EC78,
-            text_green: 0x007C_F496,
-            text_red: 0x00FF_7C82,
-            bar_top: rgb(r + 28, g + 34, b + 58),
-            bar_bot: rgb(r + 6, g + 10, b + 26),
+            win_bg,
+            title_bg: rgb(tr, tg, tb),
+            title_inactive: rgb(tr / 2 + 12, tg / 2 + 12, tb / 2 + 24),
+            win_hi: rgb(wr + 68, wg + 68, wb + 64),
+            win_hi2: rgb(wr + 36, wg + 36, wb + 32),
+            win_lo: rgb(wr / 2, wg / 2, wb / 2),
+            win_lo2: rgb(wr / 4, wg / 4, wb / 3),
+            outer_border: rgb(wr / 5, wg / 5, wb / 4),
+            btn_bg: rgb(wr + 16, wg + 16, wb + 16),
+            btn_hover: hov,
+            btn_active: rgb(wr * 3 / 4, wg * 3 / 4, wb * 3 / 4),
+            input_bg: rgb(wr / 5, wg / 5, wb / 4 + 8),
+            list_bg: rgb(wr / 5, wg / 5, wb / 3 + 10),
+            list_sel: rgb(tr + 16, tg + 28, tb),
+            text: 0x00FF_FFFF,
+            text_dim: 0x00B8_C0E8,
+            text_accent: 0x00FF_F060,
+            text_green: 0x0060_F860,
+            text_red: 0x00FF_6868,
+            bar_top: bar,
+            bar_bot: bar,
+            btn_hover_top: hov,
+            btn_hover_bot: hov,
         }
     }
-}
-
-#[inline]
-fn lerp_color(c0: u32, c1: u32, num: i32, den: i32) -> u32 {
-    if den <= 1 {
-        return c0;
-    }
-    let t = num.clamp(0, den) as u32;
-    let d = den as u32;
-    let inv = d - t;
-    let r = ((((c0 >> 16) & 0xFF) * inv) + (((c1 >> 16) & 0xFF) * t)) / d;
-    let g = ((((c0 >> 8) & 0xFF) * inv) + (((c1 >> 8) & 0xFF) * t)) / d;
-    let b = (((c0 & 0xFF) * inv) + ((c1 & 0xFF) * t)) / d;
-    (r << 16) | (g << 8) | b
 }
 
 pub struct Canvas<'a> {
@@ -121,15 +115,15 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
-        let x0 = x.max(0);
-        let y0 = y.max(0);
-        let x1 = (x + w).min(self.w as i32);
-        let y1 = (y + h).min(self.h as i32);
+        let x0 = x.max(0) as usize;
+        let y0 = y.max(0) as usize;
+        let x1 = (x + w).min(self.w as i32).max(0) as usize;
+        let y1 = (y + h).min(self.h as i32).max(0) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         for py in y0..y1 {
-            let row = py as usize * self.w;
-            for px in x0..x1 {
-                self.buf[row + px as usize] = color;
-            }
+            self.buf[py * self.w + x0..py * self.w + x1].fill(color);
         }
     }
 
@@ -157,38 +151,11 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn fill_vgrad(&mut self, x: i32, y: i32, w: i32, h: i32, top: u32, bot: u32, alpha: u32) {
-        if w <= 0 || h <= 0 {
-            return;
-        }
-        let x0 = x.max(0) as usize;
-        let x1 = (x + w).min(self.w as i32).max(0) as usize;
-        if x0 >= x1 {
-            return;
-        }
-        let den = (h - 1).max(1);
-        let inv = 256u32.saturating_sub(alpha);
-        for dy in 0..h {
-            let py = y + dy;
-            if py < 0 || py >= self.h as i32 {
-                continue;
-            }
-            let col = lerp_color(top, bot, dy, den);
-            let row = &mut self.buf[py as usize * self.w + x0..py as usize * self.w + x1];
-            if alpha >= 256 {
-                row.fill(col);
-            } else {
-                let sr = ((col >> 16) & 0xFF) * alpha;
-                let sg = ((col >> 8) & 0xFF) * alpha;
-                let sb = (col & 0xFF) * alpha;
-                for px in row.iter_mut() {
-                    let dst = *px;
-                    let r = (sr + (((dst >> 16) & 0xFF) * inv)) >> 8;
-                    let g = (sg + (((dst >> 8) & 0xFF) * inv)) >> 8;
-                    let b = (sb + ((dst & 0xFF) * inv)) >> 8;
-                    *px = (r << 16) | (g << 8) | b;
-                }
-            }
+    pub fn fill_vgrad(&mut self, x: i32, y: i32, w: i32, h: i32, top: u32, _bot: u32, alpha: u32) {
+        if alpha >= 256 {
+            self.fill_rect(x, y, w, h, top);
+        } else {
+            self.fill_rect_alpha(x, y, w, h, top, alpha);
         }
     }
 
@@ -212,25 +179,40 @@ impl<'a> Canvas<'a> {
         self.hline(x, y + 1, w, self.pal.win_hi);
     }
 
+    /// Authentic matte 16-bit beveled panel with classic 2px stepped highlight/shadow edges.
     pub fn panel_box(&mut self, x: i32, y: i32, w: i32, h: i32, raised: bool) {
-        let alpha = if self.transparent { 222 } else { 256 };
-        self.fill_vgrad(x + 1, y + 1, w - 2, h - 2, self.pal.win_top, self.pal.win_bot, alpha);
-        self.rect_outline(x, y, w, h, self.pal.outer_border);
-        let tl = if raised { self.pal.win_hi } else { self.pal.win_lo };
-        let br = if raised { self.pal.win_lo } else { self.pal.win_hi };
-        self.hline(x + 1, y + 1, w - 2, tl);
-        self.vline(x + 1, y + 1, h - 2, tl);
-        self.hline(x + 1, y + h - 2, w - 2, br);
-        self.vline(x + w - 2, y + 1, h - 2, br);
+        if self.transparent {
+            self.fill_rect_alpha(x, y, w, h, self.pal.win_bg, 214);
+        } else {
+            self.fill_rect(x, y, w, h, self.pal.win_bg);
+        }
+        let (tl1, tl2, br1, br2) = if raised {
+            (self.pal.win_hi, self.pal.win_hi2, self.pal.win_lo2, self.pal.win_lo)
+        } else {
+            (self.pal.win_lo2, self.pal.win_lo, self.pal.win_hi, self.pal.win_hi2)
+        };
+        // Outer 1px bevel
+        self.hline(x, y, w, tl1);
+        self.vline(x, y, h, tl1);
+        self.hline(x, y + h - 1, w, br1);
+        self.vline(x + w - 1, y, h, br1);
+        // Inner 1px bevel
+        if w > 3 && h > 3 {
+            self.hline(x + 1, y + 1, w - 2, tl2);
+            self.vline(x + 1, y + 1, h - 2, tl2);
+            self.hline(x + 1, y + h - 2, w - 2, br2);
+            self.vline(x + w - 2, y + 1, h - 2, br2);
+        }
     }
 
     pub fn sunken_box(&mut self, x: i32, y: i32, w: i32, h: i32, fill: u32) {
-        let alpha = if self.transparent { 236 } else { 256 };
-        self.fill_rect_alpha(x + 1, y + 1, w - 2, h - 2, fill, alpha);
-        self.hline(x, y, w, self.pal.outer_border);
-        self.vline(x, y, h, self.pal.outer_border);
-        self.hline(x + 1, y + 1, w - 2, self.pal.win_lo);
-        self.vline(x + 1, y + 1, h - 2, self.pal.win_lo);
+        if self.transparent {
+            self.fill_rect_alpha(x + 1, y + 1, w - 2, h - 2, fill, 232);
+        } else {
+            self.fill_rect(x + 1, y + 1, w - 2, h - 2, fill);
+        }
+        self.hline(x, y, w, self.pal.win_lo2);
+        self.vline(x, y, h, self.pal.win_lo2);
         self.hline(x, y + h - 1, w, self.pal.win_hi);
         self.vline(x + w - 1, y, h, self.pal.win_hi);
     }
@@ -278,33 +260,34 @@ impl<'a> Canvas<'a> {
         focused: bool,
         resizable: bool,
     ) {
+        // Classic crisp translucent drop shadow offset (+6, +6)
         if self.shadow {
-            self.fill_rect_alpha(x + 4, y + 4, w, h, 0x0000_0000, 96);
-            self.fill_rect_alpha(x + 2, y + 2, w, h, 0x0000_0000, 64);
+            self.fill_rect_alpha(x + 6, y + 6, w, h, 0x0000_0000, 118);
         }
+        // Matte classic beveled body
         self.panel_box(x, y, w, h, true);
 
-        let (t_top, t_bot) = if focused {
-            (self.pal.title_top, self.pal.title_bot)
+        // Classic solid Title bar using Title RGB (default 0, 10, 31)
+        let title_col = if focused {
+            self.pal.title_bg
         } else {
-            (self.pal.title_inactive_top, self.pal.title_inactive_bot)
+            self.pal.title_inactive
         };
-        self.fill_vgrad(x + 2, y + 2, w - 4, 11, t_top, t_bot, 246);
-        self.hline(x + 2, y + 2, w - 4, self.pal.win_hi);
-        self.hline(x + 1, y + 13, w - 2, self.pal.outer_border);
-        self.hline(x + 2, y + 14, w - 4, self.pal.win_hi);
+        self.fill_rect(x + 2, y + 2, w - 4, 11, title_col);
+        self.hline(x + 2, y + 13, w - 4, self.pal.win_lo2);
 
         let max_title_chars = ((w - 22) / CHAR_W).max(1) as usize;
-        let title_col = if focused { self.pal.text } else { self.pal.text_dim };
-        self.draw_text_clipped(x + 6, y + 4, max_title_chars, title, title_col);
+        let text_col = if focused { self.pal.text } else { self.pal.text_dim };
+        self.draw_text_clipped(x + 6, y + 4, max_title_chars, title, text_col);
 
-        // Close button [X] (9x9 with exact 1px symmetric margin around a crisp 5x5 X)
+        // Centered 9x9 [X] close button with classic 1px bevel (exact 1px margin around 5x5 X)
         let cx = x + w - 12;
         let cy = y + 3;
-        self.fill_vgrad(cx + 1, cy + 1, 7, 7, self.pal.btn_top, self.pal.btn_bot, 256);
-        self.rect_outline(cx, cy, 9, 9, self.pal.outer_border);
-        self.hline(cx + 1, cy + 1, 7, self.pal.win_hi);
-        self.vline(cx + 1, cy + 1, 7, self.pal.win_hi);
+        self.fill_rect(cx, cy, 9, 9, self.pal.btn_bg);
+        self.hline(cx, cy, 9, self.pal.win_hi);
+        self.vline(cx, cy, 9, self.pal.win_hi);
+        self.hline(cx, cy + 8, 9, self.pal.win_lo2);
+        self.vline(cx + 8, cy, 9, self.pal.win_lo2);
         for i in 0..5 {
             self.put_pixel(cx + 2 + i, cy + 2 + i, self.pal.text);
             self.put_pixel(cx + 6 - i, cy + 2 + i, self.pal.text);
@@ -316,11 +299,11 @@ impl<'a> Canvas<'a> {
             let ry = y + h - 8;
             for i in 0..5 {
                 self.put_pixel(rx + 5 - i, ry + 1 + i, self.pal.win_hi);
-                self.put_pixel(rx + 6 - i, ry + 1 + i, self.pal.win_lo);
+                self.put_pixel(rx + 6 - i, ry + 1 + i, self.pal.win_lo2);
             }
             for i in 0..3 {
                 self.put_pixel(rx + 5 - i, ry + 3 + i, self.pal.win_hi);
-                self.put_pixel(rx + 6 - i, ry + 3 + i, self.pal.win_lo);
+                self.put_pixel(rx + 6 - i, ry + 3 + i, self.pal.win_lo2);
             }
         }
     }
@@ -335,36 +318,20 @@ impl<'a> Canvas<'a> {
         hovered: bool,
         pressed: bool,
     ) {
-        if pressed {
-            self.fill_rect(x + 1, y + 1, w - 2, h - 2, self.pal.btn_active);
+        let bg = if pressed {
+            self.pal.btn_active
         } else if hovered {
-            self.fill_vgrad(
-                x + 1,
-                y + 1,
-                w - 2,
-                h - 2,
-                self.pal.btn_hover_top,
-                self.pal.btn_hover_bot,
-                256,
-            );
+            self.pal.btn_hover
         } else {
-            self.fill_vgrad(
-                x + 1,
-                y + 1,
-                w - 2,
-                h - 2,
-                self.pal.btn_top,
-                self.pal.btn_bot,
-                256,
-            );
-        }
-        self.rect_outline(x, y, w, h, self.pal.outer_border);
-        let tl = if pressed { self.pal.win_lo } else { self.pal.win_hi };
-        let br = if pressed { self.pal.win_hi } else { self.pal.win_lo };
-        self.hline(x + 1, y + 1, w - 2, tl);
-        self.vline(x + 1, y + 1, h - 2, tl);
-        self.hline(x + 1, y + h - 2, w - 2, br);
-        self.vline(x + w - 2, y + 1, h - 2, br);
+            self.pal.btn_bg
+        };
+        self.fill_rect(x, y, w, h, bg);
+        let tl = if pressed { self.pal.win_lo2 } else { self.pal.win_hi };
+        let br = if pressed { self.pal.win_hi } else { self.pal.win_lo2 };
+        self.hline(x, y, w, tl);
+        self.vline(x, y, h, tl);
+        self.hline(x, y + h - 1, w, br);
+        self.vline(x + w - 1, y, h, br);
 
         let tw = text_width(label);
         let tx = x + (w - tw) / 2 + if pressed { 1 } else { 0 };
@@ -378,44 +345,39 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn draw_checkbox(&mut self, x: i32, y: i32, checked: bool, label: &str, hovered: bool) {
-        self.sunken_box(x, y, 8, 8, self.pal.input_bg);
+        self.sunken_box(x, y, 7, 7, self.pal.input_bg);
         if checked {
-            self.draw_text_flat(x + 2, y + 1, "✓", self.pal.text_accent);
+            // Classic crisp 3x3 solid white/yellow check square inside recessed box
+            self.fill_rect(x + 2, y + 2, 3, 3, self.pal.text);
         }
         let col = if hovered { self.pal.text_accent } else { self.pal.text };
-        self.draw_text(x + 11, y + 1, label, col);
+        self.draw_text(x + 10, y + 1, label, col);
     }
 
     pub fn draw_slider(&mut self, x: i32, y: i32, w: i32, value: u32, max: u32, bar_color: u32) {
         self.sunken_box(x, y, w, 7, self.pal.input_bg);
-        let inner_w = (w - 4).max(1) as u32;
+        let inner_w = (w - 2).max(1) as u32;
         let fill_w = if max == 0 {
             0
         } else {
             (value.min(max) * inner_w) / max
         };
         if fill_w > 0 {
-            self.fill_rect(x + 2, y + 2, fill_w as i32, 3, bar_color);
+            self.fill_rect(x + 1, y + 1, fill_w as i32, 5, bar_color);
         }
-        let knob_x = (x + 1 + fill_w as i32 - 2).clamp(x, x + w - 5);
-        self.fill_vgrad(knob_x + 1, y, 3, 7, self.pal.btn_hover_top, self.pal.btn_bot, 256);
-        self.rect_outline(knob_x, y - 1, 5, 9, self.pal.outer_border);
-        self.hline(knob_x + 1, y, 3, self.pal.win_hi);
+        let knob_x = (x + 1 + fill_w as i32 - 2).clamp(x, x + w - 4);
+        self.fill_rect(knob_x, y - 1, 4, 9, self.pal.btn_bg);
+        self.hline(knob_x, y - 1, 4, self.pal.win_hi);
+        self.vline(knob_x, y - 1, 9, self.pal.win_hi);
+        self.hline(knob_x, y + 7, 4, self.pal.win_lo2);
+        self.vline(knob_x + 3, y - 1, 9, self.pal.win_lo2);
     }
 
     pub fn draw_progress_bar(&mut self, x: i32, y: i32, w: i32, h: i32, ratio: f32) {
         self.sunken_box(x, y, w, h, self.pal.input_bg);
-        let fill_w = ((w - 4) as f32 * ratio.clamp(0.0, 1.0)) as i32;
+        let fill_w = ((w - 2) as f32 * ratio.clamp(0.0, 1.0)) as i32;
         if fill_w > 0 {
-            self.fill_vgrad(
-                x + 2,
-                y + 2,
-                fill_w,
-                h - 4,
-                self.pal.text_green,
-                0x0034_984C,
-                256,
-            );
+            self.fill_rect(x + 1, y + 1, fill_w, h - 2, self.pal.text_green);
         }
     }
 
@@ -428,25 +390,38 @@ impl<'a> Canvas<'a> {
         visible: usize,
         total: usize,
     ) {
+        // Sunken scrollbar track with classic raised up/down arrow end-caps
         self.fill_rect(x, y, 6, h, self.pal.input_bg);
-        self.vline(x, y, h, self.pal.outer_border);
-        if total <= visible || h <= 6 {
+        self.vline(x, y, h, self.pal.win_lo2);
+
+        if h >= 18 {
+            // Top cap
+            self.fill_rect(x + 1, y, 5, 6, self.pal.btn_bg);
+            self.hline(x + 1, y, 5, self.pal.win_hi);
+            self.hline(x + 1, y + 5, 5, self.pal.win_lo2);
+            self.put_pixel(x + 3, y + 2, self.pal.text);
+            self.hline(x + 2, y + 3, 3, self.pal.text);
+
+            // Bottom cap
+            let by = y + h - 6;
+            self.fill_rect(x + 1, by, 5, 6, self.pal.btn_bg);
+            self.hline(x + 1, by, 5, self.pal.win_hi);
+            self.hline(x + 1, by + 5, 5, self.pal.win_lo2);
+            self.hline(x + 2, by + 2, 3, self.pal.text);
+            self.put_pixel(x + 3, by + 3, self.pal.text);
+        }
+
+        if total <= visible || h <= 20 {
             return;
         }
-        let track_h = (h - 2) as usize;
+        let track_y = y + 7;
+        let track_h = (h - 14) as usize;
         let thumb_h = ((visible * track_h) / total).clamp(6, track_h);
         let max_scroll = total - visible;
         let thumb_y = ((scroll.min(max_scroll) * (track_h - thumb_h)) / max_scroll.max(1)) as i32;
-        self.fill_vgrad(
-            x + 1,
-            y + 1 + thumb_y,
-            4,
-            thumb_h as i32,
-            self.pal.btn_hover_top,
-            self.pal.btn_bot,
-            256,
-        );
-        self.hline(x + 1, y + 1 + thumb_y, 4, self.pal.win_hi);
+        self.fill_rect(x + 1, track_y + thumb_y, 5, thumb_h as i32, self.pal.btn_hover);
+        self.hline(x + 1, track_y + thumb_y, 5, self.pal.win_hi);
+        self.hline(x + 1, track_y + thumb_y + thumb_h as i32 - 1, 5, self.pal.win_lo2);
     }
 
     pub fn draw_text_input(
