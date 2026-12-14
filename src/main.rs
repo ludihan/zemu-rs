@@ -6,6 +6,7 @@ mod config;
 mod downloader;
 #[forbid(unsafe_code)]
 mod gamepad;
+mod gpu;
 #[forbid(unsafe_code)]
 mod gui;
 #[forbid(unsafe_code)]
@@ -21,15 +22,13 @@ use clap::Parser;
 use config::{AspectRatio, Config};
 use downloader::{CoreDownloader, DownloadStatus};
 use gamepad::GamepadManager;
+use gpu::GpuRenderer;
 use gui::effects::{BASE_GUI_H, BASE_GUI_W};
 use gui::{GuiAction, GuiState, WindowKind};
 use input::{InputState, keycode_to_retrok, modifiers_to_retro};
 use libretro::LibretroCore;
 use rewind::RewindBuffer;
-use softbuffer::{Context, Surface};
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -61,10 +60,8 @@ fn compute_gui_resolution(win_w: u32, win_h: u32) -> (usize, usize) {
 struct App {
     cli: CliArgs,
     cfg: Config,
-    window: Option<Rc<Window>>,
-    _context: Option<Context<Rc<Window>>>,
-    surface: Option<Surface<Rc<Window>, Rc<Window>>>,
-    surface_size: (u32, u32),
+    window: Option<Window>,
+    gpu: Option<GpuRenderer>,
 
     core: Option<LibretroCore>,
     audio: AudioOutput,
@@ -110,9 +107,7 @@ impl App {
             cli,
             cfg,
             window: None,
-            _context: None,
-            surface: None,
-            surface_size: (0, 0),
+            gpu: None,
             core: None,
             audio,
             input: InputState::new(),
@@ -141,9 +136,13 @@ impl App {
             current_fps: 60.0,
         };
 
-        let initial_core = app.cli.core_path.clone().or_else(|| {
-            if !app.cfg.paths.last_core.is_empty() {
-                let p = PathBuf::from(&app.cfg.paths.last_core);
+        app
+    }
+
+    fn init_startup_core(&mut self) {
+        let initial_core = self.cli.core_path.clone().or_else(|| {
+            if !self.cfg.paths.last_core.is_empty() {
+                let p = PathBuf::from(&self.cfg.paths.last_core);
                 if p.exists() {
                     return Some(p);
                 }
@@ -151,12 +150,30 @@ impl App {
             None
         });
         if let Some(cpath) = initial_core {
-            app.load_core(&cpath);
+            self.load_core(&cpath);
         }
-        if let Some(rpath) = app.cli.rom_path.clone() {
-            app.load_rom(&rpath);
+        if let Some(rpath) = self.cli.rom_path.clone() {
+            self.load_rom(&rpath);
         }
-        app
+    }
+
+    fn init_hw_fbo_if_needed(&mut self) {
+        let hw_req = self.core.as_ref().and_then(|c| c.hw_render_request());
+        let Some(req) = hw_req else {
+            return;
+        };
+        let (bw, bh) = self
+            .core
+            .as_ref()
+            .map(|c| (c.info.base_width.max(640), c.info.base_height.max(480)))
+            .unwrap_or((640, 480));
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.ensure_hw_fbo(bw, bh, req.depth, req.stencil);
+            gpu.bind_hw_fbo();
+            if let Some(cr) = self.core.as_ref() {
+                cr.notify_hw_context_reset();
+            }
+        }
     }
 
     fn sync_gui_resolution(&mut self, win_w: u32, win_h: u32) {
@@ -186,6 +203,9 @@ impl App {
         self.rewind.clear();
         self.paused = false;
         self.core = None;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.destroy_hw_fbo();
+        }
 
         match LibretroCore::load(&resolved, &sys_dir, &save_dir, self.cfg.speed.auto_save_sram) {
             Ok(mut cr) => {
@@ -202,6 +222,7 @@ impl App {
                         self.gui.open_menu = None;
                         self.sync_cursor_visibility();
                         self.core = Some(cr);
+                        self.init_hw_fbo_if_needed();
                         self.show_osd(format!("STARTED: {}", name));
                         return;
                     }
@@ -252,6 +273,7 @@ impl App {
                 self.gui.visible = false;
                 self.gui.open_menu = None;
                 self.sync_cursor_visibility();
+                self.init_hw_fbo_if_needed();
                 self.show_osd(format!("LOADED: {}", fname));
             }
             Err(err) => {
@@ -302,6 +324,15 @@ impl App {
         let dir = PathBuf::from(&self.cfg.paths.save_dir);
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("zemu_{}.png", ts));
+        if !self.gui.visible {
+            if let Some((w, h, flip)) = self.core.as_ref().and_then(|c| c.last_frame_was_hw()) {
+                if let Some(gpu) = self.gpu.as_mut() {
+                    gpu.readback_hw_fbo(w as usize, h as usize, flip, &mut self.game_buf);
+                    self.game_w = w;
+                    self.game_h = h;
+                }
+            }
+        }
         let (buf, w, h) = if self.gui.visible {
             (&self.gui_buf, self.gui_w, self.gui_h)
         } else {
@@ -363,6 +394,9 @@ impl App {
                     if self.core.is_some() {
                         self.audio.clear();
                         self.core = None;
+                        if let Some(gpu) = self.gpu.as_mut() {
+                            gpu.destroy_hw_fbo();
+                        }
                         self.game_buf.fill(0);
                         self.gui.visible = true;
                         self.sync_cursor_visibility();
@@ -480,6 +514,9 @@ impl App {
                 .input
                 .take_frame_snapshot(&self.cfg.keys, self.gamepads.snapshot());
             let mut last_msgs = Vec::new();
+            if let Some(gpu) = self.gpu.as_ref() {
+                gpu.bind_hw_fbo();
+            }
             if let Some(cr) = self.core.as_mut() {
                 for step in 0..steps {
                     let frame_inp = if step == 0 {
@@ -501,10 +538,15 @@ impl App {
                         self.rewind.push(bytes);
                     }
                 }
-                let (w, h) = cr.copy_frame(&mut self.game_buf);
-                if w > 0 && h > 0 {
-                    self.game_w = w;
-                    self.game_h = h;
+                if let Some((hw_w, hw_h, _)) = cr.last_frame_was_hw() {
+                    self.game_w = hw_w;
+                    self.game_h = hw_h;
+                } else {
+                    let (w, h) = cr.copy_frame(&mut self.game_buf);
+                    if w > 0 && h > 0 {
+                        self.game_w = w;
+                        self.game_h = h;
+                    }
                 }
                 self.audio.set_input_sample_rate(cr.info.sample_rate);
                 if cr.shutdown_requested() {
@@ -581,78 +623,89 @@ impl App {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let Some(surface) = self.surface.as_mut() else {
+        let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
-        if self.surface_size != (size.width, size.height) {
-            if let (Some(nw), Some(nh)) =
-                (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-            {
-                let _ = surface.resize(nw, nh);
-                self.surface_size = (size.width, size.height);
-            }
-        }
+        gpu.resize(size.width, size.height);
 
-        let (src_w, src_h, src_slice): (usize, usize, &[u32]) = if self.gui.visible {
+        if self.gui.visible {
             if osd_text.is_some() {
                 video::draw_osd(&mut self.gui_buf, gw_gui, gh_gui, osd_text.as_deref(), None);
             }
-            (gw_gui, gh_gui, &self.gui_buf)
+            let vp = video::compute_viewport(
+                size.width as usize,
+                size.height as usize,
+                gw_gui,
+                gh_gui,
+                self.cfg.video.aspect_ratio,
+                true,
+            );
+            gpu.present_xrgb(
+                size.width as usize,
+                size.height as usize,
+                &self.gui_buf,
+                gw_gui,
+                gh_gui,
+                vp,
+                self.cfg.video.filter,
+                false,
+            );
+        } else if let Some((hw_w, hw_h, bottom_left)) =
+            self.core.as_ref().and_then(|c| c.last_frame_was_hw())
+        {
+            let vp = video::compute_viewport(
+                size.width as usize,
+                size.height as usize,
+                hw_w as usize,
+                hw_h as usize,
+                self.cfg.video.aspect_ratio,
+                false,
+            );
+            gpu.present_hw_fbo(
+                size.width as usize,
+                size.height as usize,
+                hw_w as usize,
+                hw_h as usize,
+                vp,
+                self.cfg.video.filter,
+                bottom_left,
+            );
         } else {
             let gw = self.game_w as usize;
             let gh = self.game_h as usize;
+            let vp = video::compute_viewport(
+                size.width as usize,
+                size.height as usize,
+                gw,
+                gh,
+                self.cfg.video.aspect_ratio,
+                false,
+            );
             if osd_text.is_some() || fps_opt.is_some() {
                 let mut tmp = self.game_buf.clone();
                 video::draw_osd(&mut tmp, gw, gh, osd_text.as_deref(), fps_opt);
-                let vp = video::compute_viewport(
+                gpu.present_xrgb(
                     size.width as usize,
                     size.height as usize,
+                    &tmp,
                     gw,
                     gh,
-                    self.cfg.video.aspect_ratio,
-                    false,
+                    vp,
+                    self.cfg.video.filter,
+                    true,
                 );
-                if let Ok(mut buffer) = surface.buffer_mut() {
-                    video::present_frame(
-                        &mut buffer,
-                        size.width as usize,
-                        size.height as usize,
-                        &tmp,
-                        gw,
-                        gh,
-                        vp,
-                        self.cfg.video.filter,
-                        true,
-                    );
-                    let _ = buffer.present();
-                }
-                return;
+            } else {
+                gpu.present_xrgb(
+                    size.width as usize,
+                    size.height as usize,
+                    &self.game_buf,
+                    gw,
+                    gh,
+                    vp,
+                    self.cfg.video.filter,
+                    true,
+                );
             }
-            (gw, gh, &self.game_buf)
-        };
-
-        let vp = video::compute_viewport(
-            size.width as usize,
-            size.height as usize,
-            src_w,
-            src_h,
-            self.cfg.video.aspect_ratio,
-            self.gui.visible,
-        );
-
-        if let Ok(mut buffer) = surface.buffer_mut() {
-            video::present_frame(
-                &mut buffer,
-                size.width as usize,
-                size.height as usize,
-                src_slice,
-                src_w,
-                src_h,
-                vp,
-                self.cfg.video.filter,
-                !self.gui.visible,
-            );
-            let _ = buffer.present();
         }
     }
 }
@@ -666,20 +719,14 @@ impl ApplicationHandler for App {
         let attrs = Window::default_attributes()
             .with_title("zemu")
             .with_inner_size(LogicalSize::new(w, h));
-        let win = Rc::new(
-            event_loop
-                .create_window(attrs)
-                .expect("failed to create window"),
-        );
-        let context = Context::new(Rc::clone(&win)).expect("failed to create softbuffer context");
-        let surface =
-            Surface::new(&context, Rc::clone(&win)).expect("failed to create softbuffer surface");
+        let (gpu, win) =
+            GpuRenderer::new(event_loop, attrs).expect("failed to initialize OpenGL renderer");
 
         self.window = Some(win);
-        self._context = Some(context);
-        self.surface = Some(surface);
+        self.gpu = Some(gpu);
         self.apply_video_settings();
         self.sync_cursor_visibility();
+        self.init_startup_core();
     }
 
     fn window_event(

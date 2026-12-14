@@ -1,5 +1,5 @@
 use super::ffi::{self, DiskControlApi, RawCoreApi, RawCoreOption};
-use super::hw_render::{self, HwRenderContext};
+use super::hw_render::{self, HwRenderRequest};
 use super::sys::*;
 use crate::config::default_data_dir;
 use crate::input::CoreInputSnapshot;
@@ -51,7 +51,8 @@ struct CallbackState {
     input: CoreInputSnapshot,
     keyboard_cb: Option<retro_keyboard_event_t>,
     disk_control: DiskControlApi,
-    hw_render: Option<HwRenderContext>,
+    hw_render: Option<HwRenderRequest>,
+    hw_frame_rendered: bool,
     fast_forwarding: bool,
     system_dir: CString,
     save_dir: CString,
@@ -84,6 +85,7 @@ impl Default for CallbackState {
             keyboard_cb: None,
             disk_control: DiskControlApi::default(),
             hw_render: None,
+            hw_frame_rendered: false,
             fast_forwarding: false,
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
@@ -279,14 +281,12 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
             RETRO_ENVIRONMENT_SET_HW_RENDER => {
                 if !data.is_null() {
                     let cb = &mut *(data as *mut retro_hw_render_callback);
-                    if let Some(ctx) = HwRenderContext::create(cb) {
-                        cb.get_current_framebuffer = Some(hw_render::cb_get_current_framebuffer);
-                        cb.get_proc_address = Some(hw_render::cb_get_proc_address);
-                        st.hw_render = Some(ctx);
+                    if let Some(req) = hw_render::accept_hw_render(cb) {
+                        st.hw_render = Some(req);
                         return true;
                     }
                 }
-                st.osd_messages.push("OPENGL HW CONTEXT FAILED".into());
+                st.osd_messages.push("UNSUPPORTED HW RENDER API".into());
                 false
             }
             RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
@@ -431,14 +431,10 @@ unsafe extern "C" fn cb_video_refresh(
     // Hardware-rendered frame sentinel (`RETRO_HW_FRAME_BUFFER_VALID` = -1)
     if data as usize == usize::MAX {
         if let Ok(mut st) = cb_state().lock() {
-            let mut fb = std::mem::take(&mut st.frame_buf);
-            if let Some(hw) = st.hw_render.as_mut() {
-                hw.read_pixels_into(width as usize, height as usize, &mut fb);
-                st.frame_width = width;
-                st.frame_height = height;
-                st.frame_updated = true;
-            }
-            st.frame_buf = fb;
+            st.frame_width = width;
+            st.frame_height = height;
+            st.hw_frame_rendered = true;
+            st.frame_updated = true;
         }
         return;
     }
@@ -446,6 +442,7 @@ unsafe extern "C" fn cb_video_refresh(
         return;
     };
     if let Ok(mut st) = cb_state().lock() {
+        st.hw_frame_rendered = false;
         st.decode_video_frame(bytes, width as usize, height as usize, pitch);
     }
 }
@@ -669,30 +666,50 @@ impl LibretroCore {
             self.info.base_width as f32 / self.info.base_height as f32
         };
 
-        let reset_cb = if let Ok(mut st) = cb_state().lock() {
+        if let Ok(mut st) = cb_state().lock() {
             st.fps = self.info.fps;
             st.sample_rate = self.info.sample_rate;
             st.base_width = self.info.base_width;
             st.base_height = self.info.base_height;
             st.aspect_ratio = self.info.aspect_ratio;
             st.shutdown_requested = false;
-            if let Some(hw) = st.hw_render.as_mut() {
-                hw.resize_fbo(
-                    av.geometry.max_width.max(self.info.base_width),
-                    av.geometry.max_height.max(self.info.base_height),
-                );
-                hw.make_current();
-                hw.context_reset_fn()
-            } else {
-                None
-            }
+        }
+    }
+
+    /// Return the HW render request if the core uses `RETRO_ENVIRONMENT_SET_HW_RENDER`.
+    pub fn hw_render_request(&self) -> Option<HwRenderRequest> {
+        cb_state().lock().ok().and_then(|st| st.hw_render)
+    }
+
+    pub fn notify_hw_context_reset(&self) {
+        let cb = cb_state()
+            .lock()
+            .ok()
+            .and_then(|st| st.hw_render.and_then(|h| h.context_reset));
+        if let Some(f) = cb {
+            // SAFETY: Registered by the active core; caller ensured OpenGL FBO is bound & current.
+            unsafe { f() };
+        }
+    }
+
+    pub fn notify_hw_context_destroy(&self) {
+        let cb = cb_state()
+            .lock()
+            .ok()
+            .and_then(|st| st.hw_render.and_then(|h| h.context_destroy));
+        if let Some(f) = cb {
+            // SAFETY: Registered by the active core; called before FBO teardown.
+            unsafe { f() };
+        }
+    }
+
+    pub fn last_frame_was_hw(&self) -> Option<(u32, u32, bool)> {
+        let st = cb_state().lock().ok()?;
+        if st.hw_frame_rendered {
+            let bottom_left = st.hw_render.map(|h| h.bottom_left_origin).unwrap_or(true);
+            Some((st.frame_width, st.frame_height, bottom_left))
         } else {
             None
-        };
-        // Invoke context_reset AFTER releasing `cb_state` lock so core may call `cb_environment` safely
-        if let Some(f) = reset_cb {
-            // SAFETY: Registered by the active HW-rendered core; EGL context is current.
-            unsafe { f() };
         }
     }
 
@@ -819,22 +836,10 @@ impl LibretroCore {
             if self.auto_save_sram {
                 self.save_sram();
             }
-            let destroy_cb = if let Ok(mut st) = cb_state().lock() {
-                if let Some(hw) = st.hw_render.as_mut() {
-                    hw.make_current();
-                    hw.take_context_destroy_fn()
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            if let Some(f) = destroy_cb {
-                // SAFETY: Invoked before tearing down EGL context and unloading core.
-                unsafe { f() };
-            }
+            self.notify_hw_context_destroy();
             if let Ok(mut st) = cb_state().lock() {
                 st.hw_render = None;
+                st.hw_frame_rendered = false;
             }
             self.api.unload_game();
             self.game_loaded = false;
@@ -870,9 +875,6 @@ impl LibretroCore {
             st.fast_forwarding = fast_forward;
             st.audio_buf.clear();
             st.frame_updated = false;
-            if let Some(hw) = st.hw_render.as_ref() {
-                hw.make_current();
-            }
         }
         self.api.run();
 

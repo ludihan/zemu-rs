@@ -1,4 +1,4 @@
-use crate::config::{AspectRatio, VideoFilter};
+use crate::config::AspectRatio;
 use crate::gui::font::draw_text_on_buf;
 use image::{ImageBuffer, Rgb};
 use std::path::Path;
@@ -51,268 +51,6 @@ pub fn compute_viewport(
     }
 }
 
-/// Blit a 32-bit `0x00RRGGBB` source framebuffer into the `softbuffer` window buffer with filter & aspect ratio.
-#[allow(clippy::too_many_arguments)]
-pub fn present_frame(
-    dst: &mut [u32],
-    dst_w: usize,
-    dst_h: usize,
-    src: &[u32],
-    src_w: usize,
-    src_h: usize,
-    vp: Viewport,
-    filter: VideoFilter,
-    apply_filter: bool,
-) {
-    if vp.w == 0 || vp.h == 0 || src_w == 0 || src_h == 0 || src.len() < src_w * src_h {
-        dst.fill(0x0000_0000);
-        return;
-    }
-
-    // Only clear letterbox/pillarbox bars when viewport doesn't fill the full window
-    if vp.x > 0 || vp.y > 0 || vp.w < dst_w || vp.h < dst_h {
-        // Top & bottom bars
-        if vp.y > 0 {
-            dst[..vp.y * dst_w].fill(0);
-        }
-        let bot_start = (vp.y + vp.h).min(dst_h) * dst_w;
-        if bot_start < dst.len() {
-            dst[bot_start..].fill(0);
-        }
-        // Left & right bars
-        if vp.x > 0 || vp.x + vp.w < dst_w {
-            for dy in 0..vp.h {
-                let row = (vp.y + dy) * dst_w;
-                if vp.x > 0 {
-                    dst[row..row + vp.x].fill(0);
-                }
-                let rx = vp.x + vp.w;
-                if rx < dst_w {
-                    dst[row + rx..row + dst_w].fill(0);
-                }
-            }
-        }
-    }
-
-    let eff_filter = if apply_filter { filter } else { VideoFilter::None };
-
-    // 2x pixel-art scalers (Scale2x / SuperEagle): upscale source 2x into a temp buffer, then fast-blit
-    if matches!(eff_filter, VideoFilter::Scale2x | VideoFilter::SuperEagle) {
-        let up_w = src_w * 2;
-        let up_h = src_h * 2;
-        let mut up = vec![0u32; up_w * up_h];
-        match eff_filter {
-            VideoFilter::Scale2x => scale2x_pass(src, src_w, src_h, &mut up),
-            VideoFilter::SuperEagle => supereagle_pass(src, src_w, src_h, &mut up),
-            _ => {}
-        }
-        present_frame(dst, dst_w, dst_h, &up, up_w, up_h, vp, VideoFilter::None, false);
-        return;
-    }
-
-    // Fast path for unfiltered nearest-neighbor (used by GUI and default game mode):
-    // precompute X map once, render each unique source row once, memcpy duplicate vertical rows.
-    if eff_filter == VideoFilter::None {
-        let mut x_map = Vec::with_capacity(vp.w);
-        for dx in 0..vp.w {
-            x_map.push((dx * src_w) / vp.w);
-        }
-
-        let mut prev_sy = usize::MAX;
-        let mut prev_out_row = 0usize;
-
-        for dy in 0..vp.h {
-            let sy = (dy * src_h) / vp.h;
-            let out_row = (vp.y + dy) * dst_w + vp.x;
-            if sy == prev_sy {
-                dst.copy_within(prev_out_row..prev_out_row + vp.w, out_row);
-            } else {
-                let src_row = &src[sy * src_w..(sy + 1) * src_w];
-                let dst_slice = &mut dst[out_row..out_row + vp.w];
-                for (out_px, &sx) in dst_slice.iter_mut().zip(x_map.iter()) {
-                    *out_px = src_row[sx];
-                }
-                prev_sy = sy;
-                prev_out_row = out_row;
-            }
-        }
-        return;
-    }
-
-    // Filtered path with precomputed X map
-    let mut x_map = Vec::with_capacity(vp.w);
-    if eff_filter != VideoFilter::Interpolation {
-        for dx in 0..vp.w {
-            x_map.push((dx * src_w) / vp.w);
-        }
-    }
-
-    for dy in 0..vp.h {
-        let out_row = (vp.y + dy) * dst_w + vp.x;
-        let fy = (dy as f32) * (src_h as f32) / (vp.h as f32);
-        let sy0 = (fy as usize).min(src_h - 1);
-        let sy1 = (sy0 + 1).min(src_h - 1);
-        let wy = ((fy - sy0 as f32) * 256.0) as u32;
-
-        let is_scanline = (dy & 1) == 1 && vp.h >= src_h * 2;
-        let scan_mul: u32 = match eff_filter {
-            VideoFilter::Scanlines25 if is_scanline => 192,
-            VideoFilter::Scanlines50 if is_scanline => 128,
-            VideoFilter::Scanlines100 if is_scanline => 24,
-            VideoFilter::CrtPhosphor if is_scanline => 156,
-            _ => 256,
-        };
-
-        let dst_slice = &mut dst[out_row..out_row + vp.w];
-        let src_row0 = &src[sy0 * src_w..(sy0 + 1) * src_w];
-
-        if eff_filter == VideoFilter::Interpolation {
-            let src_row1 = &src[sy1 * src_w..(sy1 + 1) * src_w];
-            let scale_x = (src_w as f32) / (vp.w as f32);
-            for (dx, out_px) in dst_slice.iter_mut().enumerate() {
-                let fx = (dx as f32) * scale_x;
-                let sx0 = (fx as usize).min(src_w - 1);
-                let sx1 = (sx0 + 1).min(src_w - 1);
-                let wx = ((fx - sx0 as f32) * 256.0) as u32;
-                *out_px = bilerp(src_row0[sx0], src_row0[sx1], src_row1[sx0], src_row1[sx1], wx, wy);
-            }
-            continue;
-        }
-
-        for (dx, (out_px, &sx)) in dst_slice.iter_mut().zip(x_map.iter()).enumerate() {
-            let mut pixel = src_row0[sx];
-            match eff_filter {
-                VideoFilter::Greyscale => {
-                    let r = (pixel >> 16) & 0xFF;
-                    let g = (pixel >> 8) & 0xFF;
-                    let b = pixel & 0xFF;
-                    let y_lum = (r * 77 + g * 150 + b * 29) >> 8;
-                    pixel = (y_lum << 16) | (y_lum << 8) | y_lum;
-                }
-                VideoFilter::CrtPhosphor => {
-                    let mut r = (pixel >> 16) & 0xFF;
-                    let mut g = (pixel >> 8) & 0xFF;
-                    let mut b = pixel & 0xFF;
-                    match dx % 3 {
-                        0 => {
-                            g = (g * 220) >> 8;
-                            b = (b * 210) >> 8;
-                        }
-                        1 => {
-                            r = (r * 210) >> 8;
-                            b = (b * 220) >> 8;
-                        }
-                        _ => {
-                            r = (r * 220) >> 8;
-                            g = (g * 210) >> 8;
-                        }
-                    }
-                    pixel = (r << 16) | (g << 8) | b;
-                }
-                _ => {}
-            }
-
-            if scan_mul < 256 {
-                let r = (((pixel >> 16) & 0xFF) * scan_mul) >> 8;
-                let g = (((pixel >> 8) & 0xFF) * scan_mul) >> 8;
-                let b = ((pixel & 0xFF) * scan_mul) >> 8;
-                pixel = (r << 16) | (g << 8) | b;
-            }
-            *out_px = pixel;
-        }
-    }
-}
-
-#[inline]
-fn avg2(a: u32, b: u32) -> u32 {
-    ((a & 0x00FE_FEFE) + (b & 0x00FE_FEFE)) >> 1
-}
-
-/// Classic EPX / Scale2x smooth pixel-art edge scaler (100% safe Rust).
-fn scale2x_pass(src: &[u32], w: usize, h: usize, dst: &mut [u32]) {
-    let dw = w * 2;
-    for y in 0..h {
-        let ym = y.saturating_sub(1);
-        let yp = (y + 1).min(h - 1);
-        for x in 0..w {
-            let xm = x.saturating_sub(1);
-            let xp = (x + 1).min(w - 1);
-            let b = src[ym * w + x];
-            let d = src[y * w + xm];
-            let e = src[y * w + x];
-            let f = src[y * w + xp];
-            let h_px = src[yp * w + x];
-
-            let (e0, e1, e2, e3) = if b != h_px && d != f {
-                (
-                    if d == b { d } else { e },
-                    if b == f { f } else { e },
-                    if d == h_px { d } else { e },
-                    if h_px == f { f } else { e },
-                )
-            } else {
-                (e, e, e, e)
-            };
-            let o0 = (y * 2) * dw + (x * 2);
-            let o1 = o0 + dw;
-            dst[o0] = e0;
-            dst[o0 + 1] = e1;
-            dst[o1] = e2;
-            dst[o1 + 1] = e3;
-        }
-    }
-}
-
-/// Classic SuperEagle 2x edge-interpolating 16-bit pixel scaler (100% safe Rust).
-fn supereagle_pass(src: &[u32], w: usize, h: usize, dst: &mut [u32]) {
-    let dw = w * 2;
-    for y in 0..h {
-        let ym = y.saturating_sub(1);
-        let yp = (y + 1).min(h - 1);
-        for x in 0..w {
-            let xm = x.saturating_sub(1);
-            let xp = (x + 1).min(w - 1);
-            let c0 = src[ym * w + xm];
-            let c1 = src[ym * w + x];
-            let c2 = src[ym * w + xp];
-            let c3 = src[y * w + xm];
-            let c4 = src[y * w + x];
-            let c5 = src[y * w + xp];
-            let c6 = src[yp * w + xm];
-            let c7 = src[yp * w + x];
-            let c8 = src[yp * w + xp];
-
-            let e0 = if c1 == c3 && c1 != c7 && c3 != c5 { avg2(c1, c4) } else if c0 == c4 && c1 == c3 { avg2(c4, c1) } else { c4 };
-            let e1 = if c1 == c5 && c1 != c7 && c3 != c5 { avg2(c1, c4) } else if c2 == c4 && c1 == c5 { avg2(c4, c5) } else { c4 };
-            let e2 = if c7 == c3 && c1 != c7 && c3 != c5 { avg2(c7, c4) } else if c6 == c4 && c7 == c3 { avg2(c4, c3) } else { c4 };
-            let e3 = if c7 == c5 && c1 != c7 && c3 != c5 { avg2(c7, c4) } else if c8 == c4 && c7 == c5 { avg2(c4, c7) } else { c4 };
-
-            let o0 = (y * 2) * dw + (x * 2);
-            let o1 = o0 + dw;
-            dst[o0] = e0;
-            dst[o0 + 1] = e1;
-            dst[o1] = e2;
-            dst[o1 + 1] = e3;
-        }
-    }
-}
-
-#[inline]
-fn bilerp(p00: u32, p10: u32, p01: u32, p11: u32, wx: u32, wy: u32) -> u32 {
-    let iwx = 256 - wx;
-    let iwy = 256 - wy;
-    let ch = |shift: u32| -> u32 {
-        let c00 = (p00 >> shift) & 0xFF;
-        let c10 = (p10 >> shift) & 0xFF;
-        let c01 = (p01 >> shift) & 0xFF;
-        let c11 = (p11 >> shift) & 0xFF;
-        let top = (c00 * iwx + c10 * wx) >> 8;
-        let bot = (c01 * iwx + c11 * wx) >> 8;
-        (top * iwy + bot * wy) >> 8
-    };
-    (ch(16) << 16) | (ch(8) << 8) | ch(0)
-}
-
 /// Resample any game framebuffer into `dst_w x dst_h` for the translucent GUI backdrop.
 pub fn resample_to(
     src: &[u32],
@@ -322,7 +60,13 @@ pub fn resample_to(
     dst_w: usize,
     dst_h: usize,
 ) {
-    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 || src.len() < src_w * src_h || dst.len() != dst_w * dst_h {
+    if src_w == 0
+        || src_h == 0
+        || dst_w == 0
+        || dst_h == 0
+        || src.len() < src_w * src_h
+        || dst.len() != dst_w * dst_h
+    {
         return;
     }
     let x_map: Vec<usize> = (0..dst_w).map(|x| (x * src_w) / dst_w).collect();
@@ -337,13 +81,7 @@ pub fn resample_to(
 }
 
 /// Draw classic bottom-left OSD message and optional FPS counter onto a source framebuffer.
-pub fn draw_osd(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    message: Option<&str>,
-    fps: Option<f32>,
-) {
+pub fn draw_osd(buf: &mut [u32], w: usize, h: usize, message: Option<&str>, fps: Option<f32>) {
     if let Some(msg) = message {
         draw_text_on_buf(buf, w, h, 4, h as i32 - 10, msg, 0x00FF_FFFF, true);
     }
@@ -365,7 +103,11 @@ pub fn save_screenshot_png(path: &Path, buf: &[u32], w: usize, h: usize) -> Resu
             img.put_pixel(
                 x as u32,
                 y as u32,
-                Rgb([((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8]),
+                Rgb([
+                    ((p >> 16) & 0xFF) as u8,
+                    ((p >> 8) & 0xFF) as u8,
+                    (p & 0xFF) as u8,
+                ]),
             );
         }
     }

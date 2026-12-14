@@ -6,7 +6,10 @@ description = "A retro 16-bit styled frontend for libretro cores written in Rust
 
 [dependencies]
 winit = "0.30"
-softbuffer = "0.4"
+glutin = "0.32"
+glutin-winit = "0.5"
+glow = "0.16"
+raw-window-handle = "0.6"
 libloading = "0.8"
 cpal = "0.15"
 gilrs = "0.11"
