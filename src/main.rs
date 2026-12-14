@@ -13,6 +13,8 @@ mod gui;
 mod input;
 mod libretro;
 #[forbid(unsafe_code)]
+mod netplay;
+#[forbid(unsafe_code)]
 mod rewind;
 #[forbid(unsafe_code)]
 mod video;
@@ -27,6 +29,7 @@ use gui::effects::{BASE_GUI_H, BASE_GUI_W};
 use gui::{GuiAction, GuiState, WindowKind};
 use input::{InputState, keycode_to_retrok, modifiers_to_retro};
 use libretro::LibretroCore;
+use netplay::NetplaySession;
 use rewind::RewindBuffer;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -70,6 +73,7 @@ struct App {
     gui: GuiState,
     downloader: CoreDownloader,
     rewind: RewindBuffer,
+    netplay: NetplaySession,
 
     game_buf: Vec<u32>,
     game_w: u32,
@@ -115,6 +119,7 @@ impl App {
             gui,
             downloader,
             rewind: RewindBuffer::new(),
+            netplay: NetplaySession::new(),
             game_buf: vec![0; BASE_GUI_W * BASE_GUI_H],
             game_w: BASE_GUI_W as u32,
             game_h: BASE_GUI_H as u32,
@@ -458,6 +463,25 @@ impl App {
                     self.sync_cursor_visibility();
                     self.cfg.save();
                 }
+                GuiAction::NetplayHost(port) => match self.netplay.host(port) {
+                    Ok(msg) => self.show_osd(msg),
+                    Err(e) => self.show_osd(e),
+                },
+                GuiAction::NetplayJoin(addr) => match self.netplay.join(&addr) {
+                    Ok((msg, state)) => {
+                        if let (Some(bytes), Some(cr)) = (state, self.core.as_mut()) {
+                            if cr.game_loaded {
+                                let _ = cr.unserialize_state_bytes(&bytes);
+                            }
+                        }
+                        self.show_osd(msg);
+                    }
+                    Err(e) => self.show_osd(e),
+                },
+                GuiAction::NetplayDisconnect => {
+                    self.netplay.disconnect();
+                    self.show_osd("NETPLAY DISCONNECTED.");
+                }
                 GuiAction::Osd(msg) => self.show_osd(msg),
                 GuiAction::Quit => {
                     self.cfg.save();
@@ -483,6 +507,20 @@ impl App {
             }
         }
 
+        // Poll incoming netplay peer when hosting
+        if self.netplay.is_active() && !self.netplay.is_connected() {
+            let init_state = self
+                .core
+                .as_ref()
+                .filter(|c| c.game_loaded)
+                .and_then(|c| c.serialize_state_bytes());
+            if let Some(msg) = self.netplay.poll_incoming(init_state.as_deref()) {
+                self.show_osd(msg);
+            }
+        }
+        self.gui.netplay_status = self.netplay.status_label();
+        self.gui.netplay_active = self.netplay.is_active();
+
         let game_active = !self.gui.visible
             && self.core.as_ref().is_some_and(|c| c.game_loaded)
             && (self.focused || !self.cfg.speed.pause_on_focus_loss);
@@ -505,14 +543,24 @@ impl App {
             }
         } else if game_active && (!self.paused || self.step_one_frame) {
             self.step_one_frame = false;
-            let steps = if self.fast_forward {
+            let netplay_live = self.netplay.is_connected();
+            let steps = if self.fast_forward && !netplay_live {
                 self.cfg.speed.fast_forward_multiplier.clamp(2, 8)
             } else {
                 1
             };
-            let snap = self
+            let mut snap = self
                 .input
                 .take_frame_snapshot(&self.cfg.keys, self.gamepads.snapshot());
+            if netplay_live {
+                match self.netplay.sync_inputs(snap.joypad[0]) {
+                    Ok((p1, p2)) => {
+                        snap.joypad[0] = p1;
+                        snap.joypad[1] = p2;
+                    }
+                    Err(e) => self.show_osd(e),
+                }
+            }
             let mut last_msgs = Vec::new();
             if let Some(gpu) = self.gpu.as_ref() {
                 gpu.bind_hw_fbo();

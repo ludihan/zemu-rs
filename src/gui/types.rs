@@ -63,6 +63,9 @@ pub enum GuiAction {
     ToggleFullscreen,
     ApplyAudio,
     SaveConfig,
+    NetplayHost(u16),
+    NetplayJoin(String),
+    NetplayDisconnect,
     Quit,
     Osd(String),
 }
@@ -87,7 +90,7 @@ pub fn window_default_size(kind: WindowKind) -> (i32, i32) {
         WindowKind::CoreOptions => (228, 156),
         WindowKind::MiscKeys => (192, 128),
         WindowKind::About => (178, 92),
-        WindowKind::Netplay => (180, 78),
+        WindowKind::Netplay => (212, 108),
     }
 }
 

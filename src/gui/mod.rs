@@ -40,6 +40,8 @@ enum TextField {
     PathCore,
     PathSave,
     PathSystem,
+    NetplayAddr,
+    NetplayPort,
 }
 
 enum MenuItem {
@@ -93,6 +95,12 @@ pub struct GuiState {
     search_matches: Vec<(usize, u8, u8)>,
     search_scroll: usize,
     search_sel: usize,
+
+    // Netplay UI state
+    netplay_addr: String,
+    netplay_port: String,
+    pub netplay_status: String,
+    pub netplay_active: bool,
 
     // Core options scroll
     core_opt_scroll: usize,
@@ -152,6 +160,10 @@ impl GuiState {
             search_matches: Vec::new(),
             search_scroll: 0,
             search_sel: 0,
+            netplay_addr: "127.0.0.1:55435".into(),
+            netplay_port: "55435".into(),
+            netplay_status: "IDLE".into(),
+            netplay_active: false,
             core_opt_scroll: 0,
             gui_color_tab: 0,
             input_tab: 0,
@@ -454,6 +466,8 @@ impl GuiState {
             TextField::PathCore => &mut cfg.paths.core_dir,
             TextField::PathSave => &mut cfg.paths.save_dir,
             TextField::PathSystem => &mut cfg.paths.system_dir,
+            TextField::NetplayAddr => &mut self.netplay_addr,
+            TextField::NetplayPort => &mut self.netplay_port,
             TextField::None => return,
         };
         if target.len() < 120 {
@@ -475,6 +489,8 @@ impl GuiState {
             TextField::PathCore => &mut cfg.paths.core_dir,
             TextField::PathSave => &mut cfg.paths.save_dir,
             TextField::PathSystem => &mut cfg.paths.system_dir,
+            TextField::NetplayAddr => &mut self.netplay_addr,
+            TextField::NetplayPort => &mut self.netplay_port,
             TextField::None => return,
         };
         target.pop();
@@ -1060,11 +1076,7 @@ impl GuiState {
                 self.draw_disk_control_window(c, x, y, w, h, body_interactive, core);
             }
             WindowKind::Netplay => {
-                c.draw_text(x + 8, y + 22, "LOCAL LIBRETRO FRONTEND", c.pal.text);
-                c.divider(x + 8, y + 32, w - 16);
-                c.draw_text(x + 8, y + 38, "NETPLAY: NOT ACTIVE", c.pal.text_dim);
-                c.draw_text(x + 8, y + 50, "USE GAME->GET CORES TO", c.pal.text_accent);
-                c.draw_text(x + 8, y + 60, "DOWNLOAD CORES ONLINE.", c.pal.text_accent);
+                self.draw_netplay_window(c, x, y, w, h, body_interactive, blink);
             }
         }
         false
@@ -2545,5 +2557,98 @@ impl GuiState {
         c.draw_text(x + 8, y + 48, "FRONTEND IN RUST+WINIT", c.pal.text);
         c.draw_text(x + 8, y + 61, "BUILT-IN CORE DOWNLOADER", c.pal.text_green);
         c.draw_text(x + 8, y + 73, "PRESS ESC TO TOGGLE GUI", c.pal.text_dim);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_netplay_window(
+        &mut self,
+        c: &mut Canvas,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        interactive: bool,
+        blink: bool,
+    ) {
+        let status_col = if self.netplay_active {
+            c.pal.text_green
+        } else {
+            c.pal.text_dim
+        };
+        c.draw_text_clipped(
+            x + 8,
+            y + 18,
+            ((w - 16) / 6).max(8) as usize,
+            &format!("STATUS: {}", self.netplay_status),
+            status_col,
+        );
+        c.divider(x + 8, y + 28, w - 16);
+
+        // Host Port field
+        c.draw_text(x + 8, y + 35, "PORT:", c.pal.text_dim);
+        let port_x = x + 44;
+        let port_w = 52;
+        if interactive
+            && self.mouse_clicked
+            && point_in(self.mouse_x, self.mouse_y, port_x, y + 33, port_w, 11)
+        {
+            self.focused_field = TextField::NetplayPort;
+        }
+        c.draw_text_input(
+            port_x,
+            y + 33,
+            port_w,
+            &self.netplay_port,
+            self.focused_field == TextField::NetplayPort,
+            blink,
+        );
+
+        let host_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 102, y + 33, 46, 11);
+        c.draw_button(x + 102, y + 33, 46, 11, "HOST", host_hov, false);
+        if host_hov && self.mouse_clicked {
+            let port = self.netplay_port.trim().parse::<u16>().unwrap_or(55435);
+            self.pending_actions.push(GuiAction::NetplayHost(port));
+        }
+
+        // Join Addr field
+        c.draw_text(x + 8, y + 51, "ADDR:", c.pal.text_dim);
+        let addr_x = x + 44;
+        let addr_w = (w - 104).max(60);
+        if interactive
+            && self.mouse_clicked
+            && point_in(self.mouse_x, self.mouse_y, addr_x, y + 49, addr_w, 11)
+        {
+            self.focused_field = TextField::NetplayAddr;
+        }
+        c.draw_text_input(
+            addr_x,
+            y + 49,
+            addr_w,
+            &self.netplay_addr,
+            self.focused_field == TextField::NetplayAddr,
+            blink,
+        );
+
+        let join_x = addr_x + addr_w + 6;
+        let join_hov = interactive && point_in(self.mouse_x, self.mouse_y, join_x, y + 49, 46, 11);
+        c.draw_button(join_x, y + 49, 46, 11, "JOIN", join_hov, false);
+        if join_hov && self.mouse_clicked {
+            self.pending_actions
+                .push(GuiAction::NetplayJoin(self.netplay_addr.clone()));
+        }
+
+        let disc_hov =
+            interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + h - 22, 84, 12);
+        c.draw_button(x + 8, y + h - 22, 84, 12, "DISCONNECT", disc_hov, false);
+        if disc_hov && self.mouse_clicked {
+            self.pending_actions.push(GuiAction::NetplayDisconnect);
+        }
+
+        c.draw_text(
+            x + 98,
+            y + h - 19,
+            "HOST=P1 CLIENT=P2",
+            c.pal.text_accent,
+        );
     }
 }
