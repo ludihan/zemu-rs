@@ -1,3 +1,732 @@
+mod audio;
+mod config;
+mod downloader;
+mod gui;
+mod input;
+mod libretro;
+mod video;
+
+use audio::AudioOutput;
+use config::Config;
+use downloader::{CoreDownloader, DownloadStatus};
+use gui::effects::{GUI_H, GUI_W};
+use gui::{ActiveWindow, GuiAction, GuiState};
+use input::InputState;
+use libretro::LibretroCore;
+use softbuffer::{Context, Surface};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+use winit::window::{Fullscreen, Window, WindowId};
+
+struct CliArgs {
+    core_path: Option<PathBuf>,
+    rom_path: Option<PathBuf>,
+}
+
+fn parse_cli() -> CliArgs {
+    let mut args = std::env::args().skip(1);
+    let mut core_path = None;
+    let mut rom_path = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-L" | "--core" => {
+                if let Some(p) = args.next() {
+                    core_path = Some(PathBuf::from(p));
+                }
+            }
+            "-h" | "--help" => {
+                println!("zemu - Retro 16-bit styled Libretro Frontend");
+                println!("Usage: zemu [-L <core_libretro.so>] [rom_file]");
+                std::process::exit(0);
+            }
+            other => {
+                if !other.starts_with('-') && rom_path.is_none() {
+                    rom_path = Some(PathBuf::from(other));
+                }
+            }
+        }
+    }
+    CliArgs { core_path, rom_path }
+}
+
+struct App {
+    cli: CliArgs,
+    cfg: Config,
+    window: Option<Rc<Window>>,
+    _context: Option<Context<Rc<Window>>>,
+    surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+
+    core: Option<LibretroCore>,
+    audio: AudioOutput,
+    input: InputState,
+    gui: GuiState,
+    downloader: CoreDownloader,
+
+    game_buf: Vec<u32>,
+    game_w: u32,
+    game_h: u32,
+    gui_buf: Vec<u32>,
+    backdrop_buf: Vec<u32>,
+
+    osd_msg: Option<(String, Instant)>,
+    modifiers: ModifiersState,
+    focused: bool,
+    fast_forward: bool,
+    last_dl_completed: Option<PathBuf>,
+
+    last_frame_time: Instant,
+    fps_counter: u32,
+    fps_timer: Instant,
+    current_fps: f32,
+}
+
+impl App {
+    fn new(cli: CliArgs) -> Self {
+        let cfg = Config::load();
+        let audio = AudioOutput::new(cfg.sound.enabled, cfg.sound.volume);
+        let gui = GuiState::new(&cfg);
+        let downloader = CoreDownloader::new(
+            cfg.paths.buildbot_url.clone(),
+            PathBuf::from(&cfg.paths.core_dir),
+        );
+        let mut app = Self {
+            cli,
+            cfg,
+            window: None,
+            _context: None,
+            surface: None,
+            core: None,
+            audio,
+            input: InputState::new(),
+            gui,
+            downloader,
+            game_buf: vec![0; GUI_W * GUI_H],
+            game_w: GUI_W as u32,
+            game_h: GUI_H as u32,
+            gui_buf: vec![0; GUI_W * GUI_H],
+            backdrop_buf: vec![0; GUI_W * GUI_H],
+            osd_msg: None,
+            modifiers: ModifiersState::empty(),
+            focused: true,
+            fast_forward: false,
+            last_dl_completed: None,
+            last_frame_time: Instant::now(),
+            fps_counter: 0,
+            fps_timer: Instant::now(),
+            current_fps: 60.0,
+        };
+
+        // Load CLI core (or last used core) and optional ROM on startup
+        let initial_core = app.cli.core_path.clone().or_else(|| {
+            if !app.cfg.paths.last_core.is_empty() {
+                let p = PathBuf::from(&app.cfg.paths.last_core);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+            None
+        });
+        if let Some(cpath) = initial_core {
+            app.load_core(&cpath);
+        }
+        if let Some(rpath) = app.cli.rom_path.clone() {
+            app.load_rom(&rpath);
+        }
+        app
+    }
+
+    fn show_osd(&mut self, msg: impl Into<String>) {
+        self.osd_msg = Some((msg.into().to_uppercase(), Instant::now() + Duration::from_secs(3)));
+    }
+
+    fn load_core(&mut self, path: &Path) {
+        let resolved = if path.is_absolute() || path.exists() {
+            path.to_path_buf()
+        } else {
+            PathBuf::from(&self.cfg.paths.core_dir).join(path)
+        };
+        let sys_dir = PathBuf::from(&self.cfg.paths.system_dir);
+        let save_dir = PathBuf::from(&self.cfg.paths.save_dir);
+        self.audio.clear();
+        self.core = None;
+
+        match LibretroCore::load(&resolved, &sys_dir, &save_dir, self.cfg.speed.auto_save_sram) {
+            Ok(cr) => {
+                let name = cr.info.name.to_uppercase();
+                self.cfg.paths.last_core = resolved.to_string_lossy().into_owned();
+                self.cfg.save();
+                self.core = Some(cr);
+                self.show_osd(format!("CORE LOADED: {}", name));
+            }
+            Err(err) => {
+                self.show_osd(err);
+            }
+        }
+    }
+
+    fn load_rom(&mut self, path: &Path) {
+        if self.core.is_none() {
+            self.show_osd("LOAD A LIBRETRO CORE FIRST!");
+            return;
+        }
+        self.audio.clear();
+        let res = self.core.as_mut().unwrap().load_game(path);
+        match res {
+            Ok(()) => {
+                if let Some(cr) = self.core.as_ref() {
+                    self.audio.set_input_sample_rate(cr.info.sample_rate);
+                }
+                if let Some(parent) = path.parent() {
+                    self.cfg.paths.rom_dir = parent.to_string_lossy().into_owned();
+                    self.cfg.save();
+                }
+                self.gui.visible = false;
+                self.gui.active_window = ActiveWindow::None;
+                self.gui.open_menu = None;
+                self.sync_cursor_visibility();
+                let fname = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_uppercase();
+                self.show_osd(format!("LOADED: {}", fname));
+            }
+            Err(err) => {
+                self.show_osd(err);
+            }
+        }
+    }
+
+    fn sync_cursor_visibility(&self) {
+        if let Some(win) = &self.window {
+            let hide = if self.gui.visible {
+                self.cfg.gui.custom_cursor
+            } else {
+                true
+            };
+            win.set_cursor_visible(!hide);
+        }
+    }
+
+    fn apply_video_settings(&self) {
+        if let Some(win) = &self.window {
+            if self.cfg.video.fullscreen {
+                win.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            } else {
+                win.set_fullscreen(None);
+                let scale = self.cfg.video.scale.clamp(1, 6);
+                let w = 256 * scale;
+                let h = 224 * scale;
+                let _ = win.request_inner_size(LogicalSize::new(w, h));
+            }
+        }
+    }
+
+    fn take_screenshot(&mut self) {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let dir = PathBuf::from(&self.cfg.paths.save_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("zemu_{}.bmp", ts));
+        let (buf, w, h) = if self.gui.visible {
+            (&self.gui_buf, GUI_W, GUI_H)
+        } else {
+            (&self.game_buf, self.game_w as usize, self.game_h as usize)
+        };
+        match video::save_bmp(&path, buf, w, h) {
+            Ok(()) => self.show_osd("SCREENSHOT SAVED."),
+            Err(_) => self.show_osd("SCREENSHOT FAILED."),
+        }
+    }
+
+    fn handle_gui_actions(&mut self, actions: Vec<GuiAction>, event_loop: &ActiveEventLoop) {
+        for act in actions {
+            match act {
+                GuiAction::ResumeGame => {
+                    if self.core.as_ref().is_some_and(|c| c.game_loaded) {
+                        self.gui.visible = false;
+                        self.gui.open_menu = None;
+                        self.sync_cursor_visibility();
+                    } else {
+                        self.show_osd("NO GAME LOADED.");
+                    }
+                }
+                GuiAction::LoadCore(p) => self.load_core(&p),
+                GuiAction::LoadRom(p) => self.load_rom(&p),
+                GuiAction::ResetGame => {
+                    if let Some(cr) = self.core.as_mut() {
+                        cr.reset();
+                        self.show_osd("GAME RESET.");
+                    }
+                }
+                GuiAction::SaveState(slot) => {
+                    if let Some(cr) = self.core.as_ref() {
+                        match cr.save_state(slot) {
+                            Ok(()) => self.show_osd(format!("STATE {} SAVED.", slot)),
+                            Err(e) => self.show_osd(e),
+                        }
+                    } else {
+                        self.show_osd("NO GAME LOADED.");
+                    }
+                }
+                GuiAction::LoadState(slot) => {
+                    if let Some(cr) = self.core.as_ref() {
+                        match cr.load_state(slot) {
+                            Ok(()) => self.show_osd(format!("STATE {} LOADED.", slot)),
+                            Err(e) => self.show_osd(e),
+                        }
+                    } else {
+                        self.show_osd("NO GAME LOADED.");
+                    }
+                }
+                GuiAction::SelectState(slot) => {
+                    self.gui.state_slot = slot;
+                    self.show_osd(format!("STATE SLOT {} SELECTED.", slot));
+                }
+                GuiAction::ApplyVideo => {
+                    self.apply_video_settings();
+                    self.cfg.save();
+                }
+                GuiAction::ApplyAudio => {
+                    self.audio.set_settings(self.cfg.sound.enabled, self.cfg.sound.volume);
+                    self.cfg.save();
+                }
+                GuiAction::SaveConfig => {
+                    self.downloader.update_paths(
+                        self.cfg.paths.buildbot_url.clone(),
+                        PathBuf::from(&self.cfg.paths.core_dir),
+                    );
+                    self.sync_cursor_visibility();
+                    self.cfg.save();
+                }
+                GuiAction::Osd(msg) => self.show_osd(msg),
+                GuiAction::Quit => {
+                    self.cfg.save();
+                    if let Some(cr) = self.core.as_mut() {
+                        cr.unload_game();
+                    }
+                    event_loop.exit();
+                }
+            }
+        }
+    }
+
+    fn step_and_render(&mut self, event_loop: &ActiveEventLoop) {
+        // Check if core downloader just finished a download
+        if let DownloadStatus::Completed { core_name, path } = self.downloader.status() {
+            if self.last_dl_completed.as_ref() != Some(&path) {
+                self.last_dl_completed = Some(path.clone());
+                self.show_osd(format!("DOWNLOADED CORE: {}", core_name));
+            }
+        }
+
+        // Emulation step when GUI is hidden and a game is loaded
+        let game_running = !self.gui.visible
+            && self.core.as_ref().is_some_and(|c| c.game_loaded)
+            && (self.focused || !self.cfg.speed.pause_on_focus_loss);
+
+        if game_running {
+            let steps = if self.fast_forward {
+                self.cfg.speed.fast_forward_multiplier.clamp(2, 8)
+            } else {
+                1
+            };
+            let mask = self.input.joypad_mask(&self.cfg.keys);
+            let mut last_msgs = Vec::new();
+            if let Some(cr) = self.core.as_mut() {
+                for _ in 0..steps {
+                    let (audio_samples, msgs) = cr.run_frame(mask, self.fast_forward);
+                    if !self.fast_forward {
+                        self.audio.push_samples(&audio_samples);
+                    }
+                    last_msgs.extend(msgs);
+                }
+                let (w, h) = cr.copy_frame(&mut self.game_buf);
+                if w > 0 && h > 0 {
+                    self.game_w = w;
+                    self.game_h = h;
+                }
+                self.audio.set_input_sample_rate(cr.info.sample_rate);
+                if cr.shutdown_requested() {
+                    cr.unload_game();
+                    self.gui.visible = true;
+                    self.sync_cursor_visibility();
+                }
+            }
+            for m in last_msgs {
+                self.show_osd(m);
+            }
+        }
+
+        // Expire old OSD message
+        if let Some((_, expiry)) = &self.osd_msg {
+            if Instant::now() >= *expiry {
+                self.osd_msg = None;
+            }
+        }
+
+        // Update FPS counter
+        self.fps_counter += 1;
+        let fps_elapsed = self.fps_timer.elapsed();
+        if fps_elapsed >= Duration::from_millis(500) {
+            self.current_fps = (self.fps_counter as f32) / fps_elapsed.as_secs_f32();
+            self.fps_counter = 0;
+            self.fps_timer = Instant::now();
+        }
+
+        // Render GUI if visible
+        let actions = if self.gui.visible {
+            let has_game = self.core.as_ref().is_some_and(|c| c.game_loaded);
+            let backdrop = if has_game {
+                video::resample_to_256x224(
+                    &self.game_buf,
+                    self.game_w as usize,
+                    self.game_h as usize,
+                    &mut self.backdrop_buf,
+                );
+                Some(self.backdrop_buf.as_slice())
+            } else {
+                None
+            };
+            self.gui.render_and_update(
+                &mut self.gui_buf,
+                backdrop,
+                &mut self.cfg,
+                &mut self.core,
+                &mut self.input,
+                &self.downloader,
+            )
+        } else {
+            Vec::new()
+        };
+
+        if !actions.is_empty() {
+            self.handle_gui_actions(actions, event_loop);
+        }
+
+        // Overlay OSD / FPS onto active source buffer
+        let osd_text = self.osd_msg.as_ref().map(|(s, _)| s.clone());
+        let fps_opt = if self.cfg.video.show_fps && !self.gui.visible {
+            Some(self.current_fps)
+        } else {
+            None
+        };
+
+        // Present to softbuffer
+        let Some(win) = self.window.as_ref() else {
+            return;
+        };
+        let size = win.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let Some(surface) = self.surface.as_mut() else {
+            return;
+        };
+        if let (Some(nw), Some(nh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
+            let _ = surface.resize(nw, nh);
+        }
+
+        let (src_w, src_h, src_slice): (usize, usize, &[u32]) = if self.gui.visible {
+            if osd_text.is_some() {
+                video::draw_osd(&mut self.gui_buf, GUI_W, GUI_H, osd_text.as_deref(), None);
+            }
+            (GUI_W, GUI_H, &self.gui_buf)
+        } else {
+            let gw = self.game_w as usize;
+            let gh = self.game_h as usize;
+            if osd_text.is_some() || fps_opt.is_some() {
+                let mut tmp = self.game_buf.clone();
+                video::draw_osd(&mut tmp, gw, gh, osd_text.as_deref(), fps_opt);
+                let vp = video::compute_viewport(
+                    size.width as usize,
+                    size.height as usize,
+                    gw,
+                    gh,
+                    self.cfg.video.aspect_ratio,
+                    false,
+                );
+                if let Ok(mut buffer) = surface.buffer_mut() {
+                    video::present_frame(
+                        &mut buffer,
+                        size.width as usize,
+                        size.height as usize,
+                        &tmp,
+                        gw,
+                        gh,
+                        vp,
+                        self.cfg.video.filter,
+                        true,
+                    );
+                    let _ = buffer.present();
+                }
+                return;
+            }
+            (gw, gh, &self.game_buf)
+        };
+
+        let vp = video::compute_viewport(
+            size.width as usize,
+            size.height as usize,
+            src_w,
+            src_h,
+            self.cfg.video.aspect_ratio,
+            self.gui.visible,
+        );
+
+        if let Ok(mut buffer) = surface.buffer_mut() {
+            video::present_frame(
+                &mut buffer,
+                size.width as usize,
+                size.height as usize,
+                src_slice,
+                src_w,
+                src_h,
+                vp,
+                self.cfg.video.filter,
+                !self.gui.visible,
+            );
+            let _ = buffer.present();
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let scale = self.cfg.video.scale.clamp(1, 6);
+        let attrs = Window::default_attributes()
+            .with_title("zemu")
+            .with_inner_size(LogicalSize::new(256 * scale, 224 * scale));
+        let win = Rc::new(
+            event_loop
+                .create_window(attrs)
+                .expect("failed to create window"),
+        );
+        let context = Context::new(Rc::clone(&win)).expect("failed to create softbuffer context");
+        let surface =
+            Surface::new(&context, Rc::clone(&win)).expect("failed to create softbuffer surface");
+
+        self.window = Some(win);
+        self._context = Some(context);
+        self.surface = Some(surface);
+        self.apply_video_settings();
+        self.sync_cursor_visibility();
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.cfg.save();
+                if let Some(cr) = self.core.as_mut() {
+                    cr.unload_game();
+                }
+                event_loop.exit();
+            }
+            WindowEvent::Focused(f) => {
+                self.focused = f;
+                if !f {
+                    self.input.clear();
+                    self.fast_forward = false;
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(win) = &self.window {
+                    let size = win.inner_size();
+                    let vp = video::compute_viewport(
+                        size.width as usize,
+                        size.height as usize,
+                        GUI_W,
+                        GUI_H,
+                        self.cfg.video.aspect_ratio,
+                        true,
+                    );
+                    if vp.w > 0 && vp.h > 0 {
+                        let gx = ((position.x as i32 - vp.x as i32) * GUI_W as i32) / vp.w as i32;
+                        let gy = ((position.y as i32 - vp.y as i32) * GUI_H as i32) / vp.h as i32;
+                        self.gui.on_mouse_move(gx, gy);
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.gui.on_mouse_button(state == ElementState::Pressed);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 16.0).round() as i32,
+                };
+                self.gui.on_scroll(lines);
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let pressed = event.state == ElementState::Pressed;
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+
+                // Rebinding capture mode in Config->Input
+                if pressed && self.gui.visible && self.input.rebinding.is_some() {
+                    if code == KeyCode::Escape {
+                        self.input.rebinding = None;
+                    } else if let Some(btn) = self.input.apply_rebind(code, &mut self.cfg.keys) {
+                        self.cfg.save();
+                        self.show_osd(format!("BOUND {}", btn.label()));
+                    }
+                    return;
+                }
+
+                // Text input in focused GUI fields
+                if pressed && self.gui.visible && self.gui.is_text_input_focused() {
+                    if code == KeyCode::Backspace {
+                        self.gui.on_backspace(&mut self.cfg);
+                        return;
+                    }
+                    if code == KeyCode::Escape {
+                        self.gui.active_window = ActiveWindow::None;
+                        return;
+                    }
+                    if let Key::Character(ref s) = event.logical_key {
+                        for ch in s.chars() {
+                            self.gui.on_text_char(ch, &mut self.cfg);
+                        }
+                        return;
+                    }
+                    if matches!(event.logical_key, Key::Named(NamedKey::Space)) {
+                        self.gui.on_text_char(' ', &mut self.cfg);
+                        return;
+                    }
+                }
+
+                // Global hotkeys
+                if pressed {
+                    if code == KeyCode::Enter && self.modifiers.alt_key() {
+                        self.cfg.video.fullscreen = !self.cfg.video.fullscreen;
+                        self.apply_video_settings();
+                        self.cfg.save();
+                        return;
+                    }
+                    match code {
+                        KeyCode::Escape => {
+                            if self.gui.visible {
+                                if self.gui.open_menu.is_some() {
+                                    self.gui.open_menu = None;
+                                } else if self.gui.active_window != ActiveWindow::None {
+                                    self.gui.active_window = ActiveWindow::None;
+                                } else if self.core.as_ref().is_some_and(|c| c.game_loaded) {
+                                    self.gui.visible = false;
+                                    self.sync_cursor_visibility();
+                                }
+                            } else {
+                                self.gui.visible = true;
+                                self.audio.clear();
+                                self.sync_cursor_visibility();
+                            }
+                            return;
+                        }
+                        KeyCode::F2 => {
+                            let slot = self.gui.state_slot;
+                            if let Some(cr) = self.core.as_ref() {
+                                match cr.save_state(slot) {
+                                    Ok(()) => self.show_osd(format!("STATE {} SAVED.", slot)),
+                                    Err(e) => self.show_osd(e),
+                                }
+                            }
+                            return;
+                        }
+                        KeyCode::F3 => {
+                            self.gui.visible = true;
+                            self.gui.open_window(
+                                ActiveWindow::PickState,
+                                &self.cfg,
+                                self.core.as_ref(),
+                                &self.downloader,
+                            );
+                            self.sync_cursor_visibility();
+                            return;
+                        }
+                        KeyCode::F4 => {
+                            let slot = self.gui.state_slot;
+                            if let Some(cr) = self.core.as_ref() {
+                                match cr.load_state(slot) {
+                                    Ok(()) => self.show_osd(format!("STATE {} LOADED.", slot)),
+                                    Err(e) => self.show_osd(e),
+                                }
+                            }
+                            return;
+                        }
+                        KeyCode::F12 => {
+                            self.take_screenshot();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+
+                if code == KeyCode::Tab {
+                    self.fast_forward = pressed;
+                    return;
+                }
+
+                self.input.set_key(code, pressed);
+            }
+            WindowEvent::RedrawRequested => {
+                self.step_and_render(event_loop);
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let target_fps = if self.gui.visible {
+            60.0
+        } else {
+            self.core
+                .as_ref()
+                .map(|c| c.info.fps)
+                .unwrap_or(60.0)
+                .clamp(24.0, 120.0)
+        };
+        let frame_dur = Duration::from_secs_f64(1.0 / target_fps);
+        let now = Instant::now();
+
+        if !self.cfg.speed.throttle || now.duration_since(self.last_frame_time) >= frame_dur {
+            self.last_frame_time = now;
+            if let Some(win) = &self.window {
+                win.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + frame_dur));
+        } else {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_frame_time + frame_dur));
+        }
+    }
+}
+
 fn main() {
-    println!("Hello, world!");
+    let cli = parse_cli();
+    let event_loop = EventLoop::new().expect("failed to create event loop");
+    let mut app = App::new(cli);
+    event_loop.run_app(&mut app).expect("event loop error");
 }

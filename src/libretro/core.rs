@@ -15,6 +15,7 @@ pub struct CoreOption {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct CoreInfo {
     pub path: PathBuf,
     pub name: String,
@@ -97,10 +98,6 @@ fn cb_state() -> &'static Mutex<CallbackState> {
     CB_STATE.get_or_init(|| Mutex::new(CallbackState::default()))
 }
 
-unsafe extern "C" fn retro_log_printf(_level: c_int, _fmt: *const c_char, ...) {
-    // Intentionally silent by default to avoid noisy core stderr spam
-}
-
 unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
     let Ok(mut st) = cb_state().lock() else {
         return false;
@@ -164,14 +161,7 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
             }
             false
         }
-        RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
-            if !data.is_null() {
-                let cb = unsafe { &mut *(data as *mut retro_log_callback) };
-                cb.log = Some(retro_log_printf);
-                return true;
-            }
-            false
-        }
+        RETRO_ENVIRONMENT_GET_LOG_INTERFACE => false,
         RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => true,
         RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => {
             if !data.is_null() {
@@ -547,6 +537,7 @@ unsafe extern "C" fn cb_input_state(
     }
 }
 
+#[allow(dead_code)]
 pub struct LibretroCore {
     _lib: Library,
     retro_init: unsafe extern "C" fn(),

@@ -83,10 +83,6 @@ impl InputState {
         self.pressed_keys.clear();
     }
 
-    pub fn is_pressed(&self, code: KeyCode) -> bool {
-        self.pressed_keys.contains(&code)
-    }
-
     pub fn joypad_mask(&self, bindings: &KeyBindings) -> u16 {
         let mut mask = 0u16;
         let checks = [

@@ -52,7 +52,6 @@ pub enum ActiveWindow {
 
 #[derive(Debug, Clone)]
 pub enum GuiAction {
-    None,
     ResumeGame,
     LoadCore(PathBuf),
     LoadRom(PathBuf),
