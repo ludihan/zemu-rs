@@ -52,14 +52,16 @@ impl VideoFilter {
 pub enum AspectRatio {
     FourThree,
     EightSeven,
+    SixteenNine,
     Stretch,
 }
 
 impl AspectRatio {
     pub fn name(&self) -> &'static str {
         match self {
-            AspectRatio::FourThree => "4:3 (TV)",
-            AspectRatio::EightSeven => "8:7 (PIXEL)",
+            AspectRatio::FourThree => "4:3",
+            AspectRatio::EightSeven => "8:7",
+            AspectRatio::SixteenNine => "16:9",
             AspectRatio::Stretch => "STRETCH",
         }
     }

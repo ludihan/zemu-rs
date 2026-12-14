@@ -29,6 +29,7 @@ pub fn compute_viewport(
         match aspect {
             AspectRatio::FourThree => 4.0 / 3.0,
             AspectRatio::EightSeven => 8.0 / 7.0,
+            AspectRatio::SixteenNine => 16.0 / 9.0,
             AspectRatio::Stretch => return Viewport { x: 0, y: 0, w: win_w, h: win_h },
         }
     };
@@ -165,16 +166,23 @@ fn bilerp(p00: u32, p10: u32, p01: u32, p11: u32, wx: u32, wy: u32) -> u32 {
     (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
-/// Downscale/resample any game framebuffer into 256x224 for the translucent GUI backdrop.
-pub fn resample_to_256x224(src: &[u32], src_w: usize, src_h: usize, dst: &mut [u32]) {
-    if src_w == 0 || src_h == 0 || src.len() < src_w * src_h || dst.len() != 256 * 224 {
+/// Resample any game framebuffer into `dst_w x dst_h` for the translucent GUI backdrop.
+pub fn resample_to(
+    src: &[u32],
+    src_w: usize,
+    src_h: usize,
+    dst: &mut [u32],
+    dst_w: usize,
+    dst_h: usize,
+) {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 || src.len() < src_w * src_h || dst.len() != dst_w * dst_h {
         return;
     }
-    for y in 0..224 {
-        let sy = (y * src_h) / 224;
-        for x in 0..256 {
-            let sx = (x * src_w) / 256;
-            dst[y * 256 + x] = src[sy * src_w + sx];
+    for y in 0..dst_h {
+        let sy = (y * src_h) / dst_h;
+        for x in 0..dst_w {
+            let sx = (x * src_w) / dst_w;
+            dst[y * dst_w + x] = src[sy * src_w + sx];
         }
     }
 }

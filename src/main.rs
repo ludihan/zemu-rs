@@ -7,10 +7,10 @@ mod libretro;
 mod video;
 
 use audio::AudioOutput;
-use config::Config;
+use config::{AspectRatio, Config};
 use downloader::{CoreDownloader, DownloadStatus};
-use gui::effects::{GUI_H, GUI_W};
-use gui::{ActiveWindow, GuiAction, GuiState};
+use gui::effects::{BASE_GUI_H, BASE_GUI_W};
+use gui::{GuiAction, GuiState, WindowKind};
 use input::InputState;
 use libretro::LibretroCore;
 use softbuffer::{Context, Surface};
@@ -56,6 +56,15 @@ fn parse_cli() -> CliArgs {
     CliArgs { core_path, rom_path }
 }
 
+/// Compute dynamic pixel-art GUI resolution matching the OS window aspect ratio (supports widescreen).
+fn compute_gui_resolution(win_w: u32, win_h: u32) -> (usize, usize) {
+    if win_w == 0 || win_h == 0 {
+        return (BASE_GUI_W, BASE_GUI_H);
+    }
+    let w = ((BASE_GUI_H as u64 * win_w as u64) / win_h as u64) as usize;
+    (w.clamp(BASE_GUI_W, 640), BASE_GUI_H)
+}
+
 struct App {
     cli: CliArgs,
     cfg: Config,
@@ -72,6 +81,8 @@ struct App {
     game_buf: Vec<u32>,
     game_w: u32,
     game_h: u32,
+    gui_w: usize,
+    gui_h: usize,
     gui_buf: Vec<u32>,
     backdrop_buf: Vec<u32>,
 
@@ -107,11 +118,13 @@ impl App {
             input: InputState::new(),
             gui,
             downloader,
-            game_buf: vec![0; GUI_W * GUI_H],
-            game_w: GUI_W as u32,
-            game_h: GUI_H as u32,
-            gui_buf: vec![0; GUI_W * GUI_H],
-            backdrop_buf: vec![0; GUI_W * GUI_H],
+            game_buf: vec![0; BASE_GUI_W * BASE_GUI_H],
+            game_w: BASE_GUI_W as u32,
+            game_h: BASE_GUI_H as u32,
+            gui_w: BASE_GUI_W,
+            gui_h: BASE_GUI_H,
+            gui_buf: vec![0; BASE_GUI_W * BASE_GUI_H],
+            backdrop_buf: vec![0; BASE_GUI_W * BASE_GUI_H],
             osd_msg: None,
             modifiers: ModifiersState::empty(),
             focused: true,
@@ -123,7 +136,6 @@ impl App {
             current_fps: 60.0,
         };
 
-        // Load CLI core (or last used core) and optional ROM on startup
         let initial_core = app.cli.core_path.clone().or_else(|| {
             if !app.cfg.paths.last_core.is_empty() {
                 let p = PathBuf::from(&app.cfg.paths.last_core);
@@ -140,6 +152,17 @@ impl App {
             app.load_rom(&rpath);
         }
         app
+    }
+
+    fn sync_gui_resolution(&mut self, win_w: u32, win_h: u32) {
+        let (gw, gh) = compute_gui_resolution(win_w, win_h);
+        if gw != self.gui_w || gh != self.gui_h {
+            self.gui_w = gw;
+            self.gui_h = gh;
+            self.gui_buf.resize(gw * gh, 0);
+            self.backdrop_buf.resize(gw * gh, 0);
+            self.gui.set_dimensions(gw, gh);
+        }
     }
 
     fn show_osd(&mut self, msg: impl Into<String>) {
@@ -188,7 +211,6 @@ impl App {
                     self.cfg.save();
                 }
                 self.gui.visible = false;
-                self.gui.active_window = ActiveWindow::None;
                 self.gui.open_menu = None;
                 self.sync_cursor_visibility();
                 let fname = path
@@ -215,15 +237,24 @@ impl App {
         }
     }
 
+    fn window_logical_size(&self) -> (u32, u32) {
+        let scale = self.cfg.video.scale.clamp(1, 6);
+        let base_h = BASE_GUI_H as u32;
+        let base_w = match self.cfg.video.aspect_ratio {
+            AspectRatio::SixteenNine => (base_h * 16) / 9,
+            AspectRatio::FourThree => (base_h * 4) / 3,
+            _ => BASE_GUI_W as u32,
+        };
+        (base_w * scale, base_h * scale)
+    }
+
     fn apply_video_settings(&self) {
         if let Some(win) = &self.window {
             if self.cfg.video.fullscreen {
                 win.set_fullscreen(Some(Fullscreen::Borderless(None)));
             } else {
                 win.set_fullscreen(None);
-                let scale = self.cfg.video.scale.clamp(1, 6);
-                let w = 256 * scale;
-                let h = 224 * scale;
+                let (w, h) = self.window_logical_size();
                 let _ = win.request_inner_size(LogicalSize::new(w, h));
             }
         }
@@ -238,7 +269,7 @@ impl App {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("zemu_{}.bmp", ts));
         let (buf, w, h) = if self.gui.visible {
-            (&self.gui_buf, GUI_W, GUI_H)
+            (&self.gui_buf, self.gui_w, self.gui_h)
         } else {
             (&self.game_buf, self.game_w as usize, self.game_h as usize)
         };
@@ -321,7 +352,11 @@ impl App {
     }
 
     fn step_and_render(&mut self, event_loop: &ActiveEventLoop) {
-        // Check if core downloader just finished a download
+        if let Some(win) = self.window.as_ref() {
+            let sz = win.inner_size();
+            self.sync_gui_resolution(sz.width, sz.height);
+        }
+
         if let DownloadStatus::Completed { core_name, path } = self.downloader.status() {
             if self.last_dl_completed.as_ref() != Some(&path) {
                 self.last_dl_completed = Some(path.clone());
@@ -329,7 +364,6 @@ impl App {
             }
         }
 
-        // Emulation step when GUI is hidden and a game is loaded
         let game_running = !self.gui.visible
             && self.core.as_ref().is_some_and(|c| c.game_loaded)
             && (self.focused || !self.cfg.speed.pause_on_focus_loss);
@@ -367,14 +401,12 @@ impl App {
             }
         }
 
-        // Expire old OSD message
         if let Some((_, expiry)) = &self.osd_msg {
             if Instant::now() >= *expiry {
                 self.osd_msg = None;
             }
         }
 
-        // Update FPS counter
         self.fps_counter += 1;
         let fps_elapsed = self.fps_timer.elapsed();
         if fps_elapsed >= Duration::from_millis(500) {
@@ -383,15 +415,18 @@ impl App {
             self.fps_timer = Instant::now();
         }
 
-        // Render GUI if visible
+        let gw_gui = self.gui_w;
+        let gh_gui = self.gui_h;
         let actions = if self.gui.visible {
             let has_game = self.core.as_ref().is_some_and(|c| c.game_loaded);
             let backdrop = if has_game {
-                video::resample_to_256x224(
+                video::resample_to(
                     &self.game_buf,
                     self.game_w as usize,
                     self.game_h as usize,
                     &mut self.backdrop_buf,
+                    gw_gui,
+                    gh_gui,
                 );
                 Some(self.backdrop_buf.as_slice())
             } else {
@@ -399,6 +434,8 @@ impl App {
             };
             self.gui.render_and_update(
                 &mut self.gui_buf,
+                gw_gui,
+                gh_gui,
                 backdrop,
                 &mut self.cfg,
                 &mut self.core,
@@ -413,7 +450,6 @@ impl App {
             self.handle_gui_actions(actions, event_loop);
         }
 
-        // Overlay OSD / FPS onto active source buffer
         let osd_text = self.osd_msg.as_ref().map(|(s, _)| s.clone());
         let fps_opt = if self.cfg.video.show_fps && !self.gui.visible {
             Some(self.current_fps)
@@ -421,7 +457,6 @@ impl App {
             None
         };
 
-        // Present to softbuffer
         let Some(win) = self.window.as_ref() else {
             return;
         };
@@ -438,9 +473,9 @@ impl App {
 
         let (src_w, src_h, src_slice): (usize, usize, &[u32]) = if self.gui.visible {
             if osd_text.is_some() {
-                video::draw_osd(&mut self.gui_buf, GUI_W, GUI_H, osd_text.as_deref(), None);
+                video::draw_osd(&mut self.gui_buf, gw_gui, gh_gui, osd_text.as_deref(), None);
             }
-            (GUI_W, GUI_H, &self.gui_buf)
+            (gw_gui, gh_gui, &self.gui_buf)
         } else {
             let gw = self.game_w as usize;
             let gh = self.game_h as usize;
@@ -505,10 +540,10 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let scale = self.cfg.video.scale.clamp(1, 6);
+        let (w, h) = self.window_logical_size();
         let attrs = Window::default_attributes()
             .with_title("zemu")
-            .with_inner_size(LogicalSize::new(256 * scale, 224 * scale));
+            .with_inner_size(LogicalSize::new(w, h));
         let win = Rc::new(
             event_loop
                 .create_window(attrs)
@@ -539,6 +574,9 @@ impl ApplicationHandler for App {
                 }
                 event_loop.exit();
             }
+            WindowEvent::Resized(new_size) => {
+                self.sync_gui_resolution(new_size.width, new_size.height);
+            }
             WindowEvent::Focused(f) => {
                 self.focused = f;
                 if !f {
@@ -555,14 +593,14 @@ impl ApplicationHandler for App {
                     let vp = video::compute_viewport(
                         size.width as usize,
                         size.height as usize,
-                        GUI_W,
-                        GUI_H,
+                        self.gui_w,
+                        self.gui_h,
                         self.cfg.video.aspect_ratio,
                         true,
                     );
                     if vp.w > 0 && vp.h > 0 {
-                        let gx = ((position.x as i32 - vp.x as i32) * GUI_W as i32) / vp.w as i32;
-                        let gy = ((position.y as i32 - vp.y as i32) * GUI_H as i32) / vp.h as i32;
+                        let gx = ((position.x as i32 - vp.x as i32) * self.gui_w as i32) / vp.w as i32;
+                        let gy = ((position.y as i32 - vp.y as i32) * self.gui_h as i32) / vp.h as i32;
                         self.gui.on_mouse_move(gx, gy);
                     }
                 }
@@ -587,7 +625,6 @@ impl ApplicationHandler for App {
                     return;
                 };
 
-                // Rebinding capture mode in Config->Input
                 if pressed && self.gui.visible && self.input.rebinding.is_some() {
                     if code == KeyCode::Escape {
                         self.input.rebinding = None;
@@ -598,14 +635,13 @@ impl ApplicationHandler for App {
                     return;
                 }
 
-                // Text input in focused GUI fields
                 if pressed && self.gui.visible && self.gui.is_text_input_focused() {
                     if code == KeyCode::Backspace {
                         self.gui.on_backspace(&mut self.cfg);
                         return;
                     }
                     if code == KeyCode::Escape {
-                        self.gui.active_window = ActiveWindow::None;
+                        self.gui.close_top_window();
                         return;
                     }
                     if let Key::Character(ref s) = event.logical_key {
@@ -620,7 +656,6 @@ impl ApplicationHandler for App {
                     }
                 }
 
-                // Global hotkeys
                 if pressed {
                     if code == KeyCode::Enter && self.modifiers.alt_key() {
                         self.cfg.video.fullscreen = !self.cfg.video.fullscreen;
@@ -633,8 +668,8 @@ impl ApplicationHandler for App {
                             if self.gui.visible {
                                 if self.gui.open_menu.is_some() {
                                     self.gui.open_menu = None;
-                                } else if self.gui.active_window != ActiveWindow::None {
-                                    self.gui.active_window = ActiveWindow::None;
+                                } else if self.gui.has_open_windows() {
+                                    self.gui.close_top_window();
                                 } else if self.core.as_ref().is_some_and(|c| c.game_loaded) {
                                     self.gui.visible = false;
                                     self.sync_cursor_visibility();
@@ -659,7 +694,7 @@ impl ApplicationHandler for App {
                         KeyCode::F3 => {
                             self.gui.visible = true;
                             self.gui.open_window(
-                                ActiveWindow::PickState,
+                                WindowKind::PickState,
                                 &self.cfg,
                                 self.core.as_ref(),
                                 &self.downloader,
