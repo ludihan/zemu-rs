@@ -430,27 +430,26 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Classic sharp retro pixel arrow cursor with soft translucent shadow.
+    /// Classic compact 8x11 shaded retro pixel arrow cursor with subtle 1px shadow.
     pub fn draw_cursor(&mut self, mx: i32, my: i32) {
-        const CURSOR: [&str; 12] = [
-            "X...........",
-            "XX..........",
-            "XOX.........",
-            "XOOX........",
-            "XOOOX.......",
-            "XOOOOX......",
-            "XOOOOOX.....",
-            "XOOOOOOX....",
-            "XOOXXXXX....",
-            "XOX.XOX.....",
-            "XX...XOX....",
-            "X.....XX....",
+        const CURSOR: [&str; 11] = [
+            "X.......",
+            "XX......",
+            "XWX.....",
+            "XWWX....",
+            "XWWLX...",
+            "XWWLLX..",
+            "XWWLLLX.",
+            "XWWXXXXX",
+            "XWXXLX..",
+            "XX..XLX.",
+            ".....XX.",
         ];
         if self.shadow {
             for (ry, row) in CURSOR.iter().enumerate() {
                 for (rx, ch) in row.chars().enumerate() {
                     if ch != '.' {
-                        self.blend_pixel(mx + rx as i32 + 2, my + ry as i32 + 2, 0x0000_0000, 96);
+                        self.blend_pixel(mx + rx as i32 + 1, my + ry as i32 + 1, 0x0000_0000, 84);
                     }
                 }
             }
@@ -460,8 +459,9 @@ impl<'a> Canvas<'a> {
                 let px = mx + rx as i32;
                 let py = my + ry as i32;
                 match ch {
-                    'X' => self.put_pixel(px, py, 0x000C_1020),
-                    'O' => self.put_pixel(px, py, 0x00FA_FCFF),
+                    'X' => self.put_pixel(px, py, 0x000A_0E1C),
+                    'W' => self.put_pixel(px, py, 0x00FF_FFFF),
+                    'L' => self.put_pixel(px, py, 0x00C4_D4F6),
                     _ => {}
                 }
             }
