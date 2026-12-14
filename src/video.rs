@@ -1,7 +1,6 @@
 use crate::config::{AspectRatio, VideoFilter};
 use crate::gui::font::draw_text_on_buf;
-use std::fs::File;
-use std::io::Write;
+use image::{ImageBuffer, Rgb};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy)]
@@ -355,37 +354,20 @@ pub fn draw_osd(
     }
 }
 
-/// Save a 32-bit `0x00RRGGBB` framebuffer to a standard 24-bit uncompressed BMP file.
-pub fn save_bmp(path: &Path, buf: &[u32], w: usize, h: usize) -> std::io::Result<()> {
-    let row_bytes = w * 3;
-    let pad = (4 - (row_bytes % 4)) % 4;
-    let stride = row_bytes + pad;
-    let pixel_data_size = (stride * h) as u32;
-    let file_size = 54 + pixel_data_size;
-
-    let mut header = [0u8; 54];
-    header[0] = b'B';
-    header[1] = b'M';
-    header[2..6].copy_from_slice(&file_size.to_le_bytes());
-    header[10..14].copy_from_slice(&54u32.to_le_bytes());
-    header[14..18].copy_from_slice(&40u32.to_le_bytes());
-    header[18..22].copy_from_slice(&(w as u32).to_le_bytes());
-    header[22..26].copy_from_slice(&(h as u32).to_le_bytes());
-    header[26..28].copy_from_slice(&1u16.to_le_bytes());
-    header[28..30].copy_from_slice(&24u16.to_le_bytes());
-    header[34..38].copy_from_slice(&pixel_data_size.to_le_bytes());
-
-    let mut f = File::create(path)?;
-    f.write_all(&header)?;
-    let mut row = vec![0u8; stride];
-    for y in (0..h).rev() {
-        for x in 0..w {
-            let p = buf[y * w + x];
-            row[x * 3] = (p & 0xFF) as u8;
-            row[x * 3 + 1] = ((p >> 8) & 0xFF) as u8;
-            row[x * 3 + 2] = ((p >> 16) & 0xFF) as u8;
-        }
-        f.write_all(&row)?;
+/// Save a 32-bit `0x00RRGGBB` framebuffer as a compressed PNG screenshot via `image`.
+pub fn save_screenshot_png(path: &Path, buf: &[u32], w: usize, h: usize) -> Result<(), String> {
+    if w == 0 || h == 0 || buf.len() < w * h {
+        return Err("EMPTY FRAMEBUFFER".into());
     }
-    Ok(())
+    let mut img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::new(w as u32, h as u32);
+    for (y, row) in buf[..w * h].chunks_exact(w).enumerate() {
+        for (x, &p) in row.iter().enumerate() {
+            img.put_pixel(
+                x as u32,
+                y as u32,
+                Rgb([((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8]),
+            );
+        }
+    }
+    img.save(path).map_err(|e| e.to_string())
 }

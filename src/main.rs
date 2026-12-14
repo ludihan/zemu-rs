@@ -1,8 +1,11 @@
+#[forbid(unsafe_code)]
 mod audio;
 #[forbid(unsafe_code)]
 mod config;
 #[forbid(unsafe_code)]
 mod downloader;
+#[forbid(unsafe_code)]
+mod gamepad;
 #[forbid(unsafe_code)]
 mod gui;
 #[forbid(unsafe_code)]
@@ -14,8 +17,10 @@ mod rewind;
 mod video;
 
 use audio::AudioOutput;
+use clap::Parser;
 use config::{AspectRatio, Config};
 use downloader::{CoreDownloader, DownloadStatus};
+use gamepad::GamepadManager;
 use gui::effects::{BASE_GUI_H, BASE_GUI_W};
 use gui::{GuiAction, GuiState, WindowKind};
 use input::{InputState, keycode_to_retrok, modifiers_to_retro};
@@ -33,35 +38,15 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+#[derive(Parser, Debug)]
+#[command(name = "zemu", version, about = "Retro 16-bit styled Libretro Frontend")]
 struct CliArgs {
+    /// Path to a libretro core shared library (.so / .dll / .dylib)
+    #[arg(short = 'L', long = "core")]
     core_path: Option<PathBuf>,
-    rom_path: Option<PathBuf>,
-}
 
-fn parse_cli() -> CliArgs {
-    let mut args = std::env::args().skip(1);
-    let mut core_path = None;
-    let mut rom_path = None;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "-L" | "--core" => {
-                if let Some(p) = args.next() {
-                    core_path = Some(PathBuf::from(p));
-                }
-            }
-            "-h" | "--help" => {
-                println!("zemu - Retro 16-bit styled Libretro Frontend");
-                println!("Usage: zemu [-L <core_libretro.so>] [rom_file]");
-                std::process::exit(0);
-            }
-            other => {
-                if !other.starts_with('-') && rom_path.is_none() {
-                    rom_path = Some(PathBuf::from(other));
-                }
-            }
-        }
-    }
-    CliArgs { core_path, rom_path }
+    /// Optional ROM / content file to load
+    rom_path: Option<PathBuf>,
 }
 
 /// Compute dynamic pixel-art GUI resolution matching the OS window aspect ratio (supports widescreen).
@@ -84,6 +69,7 @@ struct App {
     core: Option<LibretroCore>,
     audio: AudioOutput,
     input: InputState,
+    gamepads: GamepadManager,
     gui: GuiState,
     downloader: CoreDownloader,
     rewind: RewindBuffer,
@@ -130,6 +116,7 @@ impl App {
             core: None,
             audio,
             input: InputState::new(),
+            gamepads: GamepadManager::new(),
             gui,
             downloader,
             rewind: RewindBuffer::new(),
@@ -314,13 +301,13 @@ impl App {
             .unwrap_or(0);
         let dir = PathBuf::from(&self.cfg.paths.save_dir);
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(format!("zemu_{}.bmp", ts));
+        let path = dir.join(format!("zemu_{}.png", ts));
         let (buf, w, h) = if self.gui.visible {
             (&self.gui_buf, self.gui_w, self.gui_h)
         } else {
             (&self.game_buf, self.game_w as usize, self.game_h as usize)
         };
-        match video::save_bmp(&path, buf, w, h) {
+        match video::save_screenshot_png(&path, buf, w, h) {
             Ok(()) => self.show_osd("SCREENSHOT SAVED."),
             Err(_) => self.show_osd("SCREENSHOT FAILED."),
         }
@@ -470,7 +457,9 @@ impl App {
             if let Some(state_bytes) = self.rewind.pop() {
                 if let Some(cr) = self.core.as_mut() {
                     if cr.unserialize_state_bytes(&state_bytes) {
-                        let snap = self.input.take_frame_snapshot(&self.cfg.keys);
+                        let snap = self
+                            .input
+                            .take_frame_snapshot(&self.cfg.keys, self.gamepads.snapshot());
                         let _ = cr.run_frame(snap, true);
                         let (w, h) = cr.copy_frame(&mut self.game_buf);
                         if w > 0 && h > 0 {
@@ -487,7 +476,9 @@ impl App {
             } else {
                 1
             };
-            let snap = self.input.take_frame_snapshot(&self.cfg.keys);
+            let snap = self
+                .input
+                .take_frame_snapshot(&self.cfg.keys, self.gamepads.snapshot());
             let mut last_msgs = Vec::new();
             if let Some(cr) = self.core.as_mut() {
                 for step in 0..steps {
@@ -986,7 +977,7 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
-    let cli = parse_cli();
+    let cli = CliArgs::parse();
     let event_loop = EventLoop::new().expect("failed to create event loop");
     let mut app = App::new(cli);
     event_loop.run_app(&mut app).expect("event loop error");

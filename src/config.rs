@@ -309,15 +309,8 @@ impl Default for Config {
 }
 
 pub fn default_data_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("zemu");
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return PathBuf::from(home).join(".config").join("zemu");
-        }
+    if let Some(proj) = directories::ProjectDirs::from("", "", "zemu") {
+        return proj.config_dir().to_path_buf();
     }
     PathBuf::from("zemu_data")
 }
