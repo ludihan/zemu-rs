@@ -7,7 +7,7 @@ use crate::downloader::{CoreDownloader, DownloadStatus, RemoteCore, core_extensi
 use crate::input::{InputState, JoypadButton, binding_for, short_key_label};
 use crate::libretro::LibretroCore;
 use canvas::{Canvas, point_in};
-use effects::{BackgroundEffects, GUI_H, GUI_W};
+use effects::{BASE_GUI_H, BASE_GUI_W, BackgroundEffects};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,8 +29,7 @@ pub enum LoadMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActiveWindow {
-    None,
+pub enum WindowKind {
     Load(LoadMode),
     CoreDownloader,
     PickState,
@@ -48,6 +47,28 @@ pub enum ActiveWindow {
     MiscKeys,
     About,
     Netplay,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GuiWindow {
+    pub kind: WindowKind,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragMode {
+    None,
+    Move { win_idx: usize, off_x: i32, off_y: i32 },
+    Resize {
+        win_idx: usize,
+        start_mx: i32,
+        start_my: i32,
+        start_w: i32,
+        start_h: i32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -86,12 +107,11 @@ enum MenuItem {
 pub struct GuiState {
     pub visible: bool,
     pub open_menu: Option<TopMenu>,
-    pub active_window: ActiveWindow,
-    pub win_x: i32,
-    pub win_y: i32,
-    dragging: bool,
-    drag_off_x: i32,
-    drag_off_y: i32,
+    pub windows: Vec<GuiWindow>,
+    drag_mode: DragMode,
+
+    pub gui_w: usize,
+    pub gui_h: usize,
 
     pub mouse_x: i32,
     pub mouse_y: i32,
@@ -145,14 +165,12 @@ impl GuiState {
         Self {
             visible: true,
             open_menu: None,
-            active_window: ActiveWindow::None,
-            win_x: 12,
-            win_y: 22,
-            dragging: false,
-            drag_off_x: 0,
-            drag_off_y: 0,
-            mouse_x: 128,
-            mouse_y: 112,
+            windows: Vec::new(),
+            drag_mode: DragMode::None,
+            gui_w: BASE_GUI_W,
+            gui_h: BASE_GUI_H,
+            mouse_x: (BASE_GUI_W / 2) as i32,
+            mouse_y: (BASE_GUI_H / 2) as i32,
             mouse_down: false,
             mouse_clicked: false,
             mouse_double_clicked: false,
@@ -180,13 +198,70 @@ impl GuiState {
         }
     }
 
+    pub fn set_dimensions(&mut self, w: usize, h: usize) {
+        let w = w.max(BASE_GUI_W);
+        let h = h.max(BASE_GUI_H);
+        self.gui_w = w;
+        self.gui_h = h;
+        self.mouse_x = self.mouse_x.clamp(0, w as i32 - 1);
+        self.mouse_y = self.mouse_y.clamp(0, h as i32 - 1);
+        // Keep open windows inside bounds when desktop resizes
+        for win in &mut self.windows {
+            win.w = win.w.min(w as i32 - 4);
+            win.h = win.h.min(h as i32 - 16);
+            win.x = win.x.clamp(2, (w as i32 - win.w - 2).max(2));
+            win.y = win.y.clamp(15, (h as i32 - win.h - 2).max(15));
+        }
+    }
+
+    pub fn has_open_windows(&self) -> bool {
+        !self.windows.is_empty()
+    }
+
+    pub fn close_top_window(&mut self) {
+        self.windows.pop();
+        self.drag_mode = DragMode::None;
+        if self.windows.is_empty() {
+            self.focused_field = TextField::None;
+        }
+    }
+
     pub fn on_mouse_move(&mut self, x: i32, y: i32) {
-        self.mouse_x = x.clamp(0, GUI_W as i32 - 1);
-        self.mouse_y = y.clamp(0, GUI_H as i32 - 1);
+        self.mouse_x = x.clamp(0, self.gui_w as i32 - 1);
+        self.mouse_y = y.clamp(0, self.gui_h as i32 - 1);
         self.effects.disturb_water(self.mouse_x, self.mouse_y);
-        if self.dragging {
-            self.win_x = (self.mouse_x - self.drag_off_x).clamp(2, GUI_W as i32 - 40);
-            self.win_y = (self.mouse_y - self.drag_off_y).clamp(15, GUI_H as i32 - 24);
+
+        match self.drag_mode {
+            DragMode::Move {
+                win_idx,
+                off_x,
+                off_y,
+            } => {
+                if let Some(win) = self.windows.get_mut(win_idx) {
+                    let max_x = (self.gui_w as i32 - 32).max(2);
+                    let max_y = (self.gui_h as i32 - 20).max(15);
+                    win.x = (self.mouse_x - off_x).clamp(2 - win.w + 32, max_x);
+                    win.y = (self.mouse_y - off_y).clamp(15, max_y);
+                }
+            }
+            DragMode::Resize {
+                win_idx,
+                start_mx,
+                start_my,
+                start_w,
+                start_h,
+            } => {
+                if let Some(win) = self.windows.get_mut(win_idx) {
+                    let (min_w, min_h) = window_min_size(win.kind);
+                    let max_w = (self.gui_w as i32 - win.x - 2).max(min_w);
+                    let max_h = (self.gui_h as i32 - win.y - 2).max(min_h);
+                    let dx = self.mouse_x - start_mx;
+                    let dy = self.mouse_y - start_my;
+                    win.w = (start_w + dx).clamp(min_w, max_w);
+                    win.h = (start_h + dy).clamp(min_h, max_h);
+                }
+            }
+            DragMode::None => {}
         }
     }
 
@@ -199,7 +274,7 @@ impl GuiState {
             self.last_click_frame = self.frame_count;
         }
         if !pressed {
-            self.dragging = false;
+            self.drag_mode = DragMode::None;
         }
         self.mouse_down = pressed;
     }
@@ -258,20 +333,41 @@ impl GuiState {
 
     pub fn open_window(
         &mut self,
-        win: ActiveWindow,
+        kind: WindowKind,
         cfg: &Config,
         core: Option<&LibretroCore>,
         downloader: &CoreDownloader,
     ) {
-        self.active_window = win;
         self.open_menu = None;
         self.focused_field = TextField::None;
-        let (w, h) = window_size(win);
-        self.win_x = ((GUI_W as i32 - w) / 2).max(2);
-        self.win_y = (14 + (GUI_H as i32 - 14 - h) / 2).max(16);
 
-        match win {
-            ActiveWindow::Load(mode) => {
+        // If a window of the same family is already open, bring it to front (and update Load mode if needed)
+        let existing_idx = self.windows.iter().position(|w| {
+            matches!(
+                (w.kind, kind),
+                (WindowKind::Load(_), WindowKind::Load(_))
+            ) || w.kind == kind
+        });
+
+        if let Some(idx) = existing_idx {
+            let mut win = self.windows.remove(idx);
+            win.kind = kind;
+            self.windows.push(win);
+        } else {
+            let (def_w, def_h) = window_default_size(kind);
+            let w = def_w.min(self.gui_w as i32 - 6);
+            let h = def_h.min(self.gui_h as i32 - 18);
+            // Cascade new windows slightly when multiple are open
+            let cascade = ((self.windows.len() as i32) % 5) * 10;
+            let base_x = ((self.gui_w as i32 - w) / 2).max(2);
+            let base_y = (15 + (self.gui_h as i32 - 15 - h) / 2).max(16);
+            let x = (base_x + cascade).clamp(2, (self.gui_w as i32 - w - 2).max(2));
+            let y = (base_y + cascade).clamp(15, (self.gui_h as i32 - h - 2).max(15));
+            self.windows.push(GuiWindow { kind, x, y, w, h });
+        }
+
+        match kind {
+            WindowKind::Load(mode) => {
                 let target_dir = match mode {
                     LoadMode::Rom => PathBuf::from(&cfg.paths.rom_dir),
                     LoadMode::Core => PathBuf::from(&cfg.paths.core_dir),
@@ -281,7 +377,7 @@ impl GuiState {
                 }
                 self.refresh_browser(mode, core);
             }
-            ActiveWindow::CoreDownloader => {
+            WindowKind::CoreDownloader => {
                 self.focused_field = TextField::DownloaderFilter;
                 if downloader.cores().is_empty() && !downloader.is_busy() {
                     downloader.fetch_index();
@@ -289,11 +385,16 @@ impl GuiState {
                     downloader.refresh_installed_flags();
                 }
             }
-            ActiveWindow::CheatAdd => {
+            WindowKind::CheatAdd => {
                 self.focused_field = TextField::CheatCode;
             }
             _ => {}
         }
+    }
+
+    fn close_window_kind(&mut self, kind: WindowKind) {
+        self.windows.retain(|w| w.kind != kind);
+        self.drag_mode = DragMode::None;
     }
 
     fn refresh_browser(&mut self, mode: LoadMode, core: Option<&LibretroCore>) {
@@ -377,42 +478,86 @@ impl GuiState {
     pub fn render_and_update(
         &mut self,
         buf: &mut [u32],
+        w: usize,
+        h: usize,
         game_backdrop: Option<&[u32]>,
         cfg: &mut Config,
         core: &mut Option<LibretroCore>,
         input: &mut InputState,
         downloader: &CoreDownloader,
     ) -> Vec<GuiAction> {
+        self.set_dimensions(w, h);
         self.frame_count = self.frame_count.wrapping_add(1);
         self.pending_actions.clear();
 
-        self.effects.render(buf, &cfg.gui, game_backdrop);
-        let mut canvas = Canvas::new(buf, &cfg.gui);
+        self.effects.render(buf, w, h, &cfg.gui, game_backdrop);
+        let mut canvas = Canvas::new(buf, w, h, &cfg.gui);
 
-        // Draw active window first (so dropdowns appear on top of windows)
-        if self.active_window != ActiveWindow::None {
-            self.handle_and_draw_window(&mut canvas, cfg, core, input, downloader);
-        } else {
-            // Sleek translucent bottom status bar when idle on the desktop
-            let bar_y = GUI_H as i32 - 13;
-            let alpha = if cfg.gui.transparent { 210 } else { 256 };
-            canvas.fill_vgrad(0, bar_y, GUI_W as i32, 13, canvas.pal.bar_top, canvas.pal.bar_bot, alpha);
-            canvas.hline(0, bar_y, GUI_W as i32, canvas.pal.outer_border);
-            canvas.hline(0, bar_y + 1, GUI_W as i32, canvas.pal.win_hi);
-
-            let hint = if let Some(c) = core.as_ref() {
-                if c.game_loaded {
-                    format!("CORE: {}  [ESC: RESUME]", c.info.name.to_uppercase())
-                } else {
-                    format!("CORE: {}  [GAME->LOAD ROM]", c.info.name.to_uppercase())
+        // Before rendering windows, handle click-to-focus z-order promotion (when no dropdown is open)
+        let mouse_on_menubar = self.mouse_y < 14;
+        if self.open_menu.is_none() && self.mouse_clicked && !mouse_on_menubar {
+            if let Some(hit_idx) = self
+                .windows
+                .iter()
+                .rposition(|win| point_in(self.mouse_x, self.mouse_y, win.x, win.y, win.w, win.h))
+            {
+                let last_idx = self.windows.len() - 1;
+                if hit_idx != last_idx {
+                    let promoted = self.windows.remove(hit_idx);
+                    self.windows.push(promoted);
+                    self.focused_field = TextField::None;
                 }
             } else {
-                "ZEMU READY  -  GAME->GET CORES OR LOAD".into()
-            };
-            canvas.draw_text_clipped(5, bar_y + 4, 41, &hint, canvas.pal.text_dim);
+                self.focused_field = TextField::None;
+            }
         }
 
-        // Top menu bar & dropdowns
+        // Determine which window (if any) is currently top-most under the mouse cursor
+        let hovered_win_idx = if self.open_menu.is_none() && !mouse_on_menubar {
+            self.windows
+                .iter()
+                .rposition(|win| point_in(self.mouse_x, self.mouse_y, win.x, win.y, win.w, win.h))
+        } else {
+            None
+        };
+
+        // Draw all open windows back-to-front; only the top-most window (or hovered top-most) handles input
+        let mut close_idx: Option<usize> = None;
+        let win_count = self.windows.len();
+        for idx in 0..win_count {
+            let win = self.windows[idx];
+            let is_focused = idx + 1 == win_count;
+            let is_interactive = is_focused
+                && self.open_menu.is_none()
+                && !mouse_on_menubar
+                && (hovered_win_idx == Some(idx) || self.drag_mode != DragMode::None);
+
+            let close_requested = self.handle_and_draw_window(
+                &mut canvas,
+                idx,
+                win,
+                is_focused,
+                is_interactive,
+                cfg,
+                core,
+                input,
+                downloader,
+            );
+            if close_requested {
+                close_idx = Some(idx);
+            }
+        }
+
+        if let Some(idx) = close_idx {
+            if idx < self.windows.len() {
+                self.windows.remove(idx);
+                self.drag_mode = DragMode::None;
+                self.focused_field = TextField::None;
+                input.rebinding = None;
+            }
+        }
+
+        // Top menu bar & dropdowns (always on top, centered in widescreen!)
         self.handle_and_draw_menubar(&mut canvas, cfg, core, downloader);
 
         // Custom pixel cursor
@@ -435,19 +580,23 @@ impl GuiState {
         core: &Option<LibretroCore>,
         downloader: &CoreDownloader,
     ) {
+        let bar_w = self.gui_w as i32;
         let alpha = if cfg.gui.transparent { 236 } else { 256 };
-        c.fill_vgrad(0, 0, GUI_W as i32, 14, c.pal.bar_top, c.pal.bar_bot, alpha);
-        c.hline(0, 0, GUI_W as i32, c.pal.win_hi);
-        c.hline(0, 12, GUI_W as i32, c.pal.win_lo);
-        c.hline(0, 13, GUI_W as i32, c.pal.outer_border);
+        c.fill_vgrad(0, 0, bar_w, 14, c.pal.bar_top, c.pal.bar_bot, alpha);
+        c.hline(0, 0, bar_w, c.pal.win_hi);
+        c.hline(0, 12, bar_w, c.pal.win_lo);
+        c.hline(0, 13, bar_w, c.pal.outer_border);
+
+        // Keep the topbar items centered in the middle 256px band when in widescreen
+        let ox = ((bar_w - BASE_GUI_W as i32) / 2).max(0);
 
         let items: [(TopMenu, &str, i32, i32); 6] = [
-            (TopMenu::Quick, "↓", 2, 12),
-            (TopMenu::Game, "GAME", 16, 30),
-            (TopMenu::Config, "CONFIG", 48, 42),
-            (TopMenu::Cheat, "CHEAT", 92, 36),
-            (TopMenu::Netplay, "NETPLAY", 130, 48),
-            (TopMenu::Misc, "MISC", 180, 30),
+            (TopMenu::Quick, "↓", ox + 2, 12),
+            (TopMenu::Game, "GAME", ox + 16, 30),
+            (TopMenu::Config, "CONFIG", ox + 48, 42),
+            (TopMenu::Cheat, "CHEAT", ox + 92, 36),
+            (TopMenu::Netplay, "NETPLAY", ox + 130, 48),
+            (TopMenu::Misc, "MISC", ox + 180, 30),
         ];
 
         let mut clicked_menu_bar = false;
@@ -491,7 +640,7 @@ impl GuiState {
             }
         }
 
-        // Clock on top-right
+        // Clock on right side of the centered 256px topbar band
         if cfg.gui.show_clock {
             let secs = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -500,14 +649,14 @@ impl GuiState {
             let mins = (secs / 60) % 60;
             let hrs = (secs / 3600) % 24;
             let clock = format!("{:02}:{:02}", hrs, mins);
-            c.draw_text(GUI_W as i32 - 33, 4, &clock, c.pal.text_dim);
+            c.draw_text(ox + BASE_GUI_W as i32 - 33, 4, &clock, c.pal.text_dim);
         }
 
         // Draw open dropdown
         if let Some(menu) = self.open_menu {
             let (dx, entries): (i32, Vec<MenuItem>) = match menu {
                 TopMenu::Game => (
-                    16,
+                    ox + 16,
                     vec![
                         MenuItem::Entry("LOAD ROM", 1),
                         MenuItem::Entry("LOAD CORE", 2),
@@ -524,7 +673,7 @@ impl GuiState {
                     ],
                 ),
                 TopMenu::Config => (
-                    48,
+                    ox + 48,
                     vec![
                         MenuItem::Entry("INPUT", 10),
                         MenuItem::Sep,
@@ -537,15 +686,15 @@ impl GuiState {
                     ],
                 ),
                 TopMenu::Cheat => (
-                    92,
+                    ox + 92,
                     vec![
                         MenuItem::Entry("ADD CODE", 20),
                         MenuItem::Entry("BROWSE", 21),
                     ],
                 ),
-                TopMenu::Netplay => (130, vec![MenuItem::Entry("INTERNET", 30)]),
+                TopMenu::Netplay => (ox + 130, vec![MenuItem::Entry("INTERNET", 30)]),
                 TopMenu::Misc => (
-                    172,
+                    (ox + 172).min(bar_w - 82),
                     vec![
                         MenuItem::Entry("CORE INFO", 40),
                         MenuItem::Entry("CORE OPT", 41),
@@ -556,7 +705,7 @@ impl GuiState {
                         MenuItem::Entry("ABOUT", 44),
                     ],
                 ),
-                TopMenu::Quick => (2, vec![]),
+                TopMenu::Quick => (ox + 2, vec![]),
             };
 
             if !entries.is_empty() {
@@ -595,19 +744,19 @@ impl GuiState {
                                 self.open_menu = None;
                                 match *id {
                                     1 => self.open_window(
-                                        ActiveWindow::Load(LoadMode::Rom),
+                                        WindowKind::Load(LoadMode::Rom),
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     2 => self.open_window(
-                                        ActiveWindow::Load(LoadMode::Core),
+                                        WindowKind::Load(LoadMode::Core),
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     3 => self.open_window(
-                                        ActiveWindow::CoreDownloader,
+                                        WindowKind::CoreDownloader,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
@@ -621,92 +770,92 @@ impl GuiState {
                                         .pending_actions
                                         .push(GuiAction::LoadState(self.state_slot)),
                                     8 => self.open_window(
-                                        ActiveWindow::PickState,
+                                        WindowKind::PickState,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     9 => self.pending_actions.push(GuiAction::Quit),
                                     10 => self.open_window(
-                                        ActiveWindow::ConfigInput,
+                                        WindowKind::ConfigInput,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     11 => self.open_window(
-                                        ActiveWindow::ConfigVideo,
+                                        WindowKind::ConfigVideo,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     12 => self.open_window(
-                                        ActiveWindow::ConfigSound,
+                                        WindowKind::ConfigSound,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     13 => self.open_window(
-                                        ActiveWindow::ConfigSpeed,
+                                        WindowKind::ConfigSpeed,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     14 => self.open_window(
-                                        ActiveWindow::ConfigPaths,
+                                        WindowKind::ConfigPaths,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     15 => self.open_window(
-                                        ActiveWindow::ConfigOptions,
+                                        WindowKind::ConfigOptions,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     20 => self.open_window(
-                                        ActiveWindow::CheatAdd,
+                                        WindowKind::CheatAdd,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     21 => self.open_window(
-                                        ActiveWindow::CheatBrowse,
+                                        WindowKind::CheatBrowse,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     30 => self.open_window(
-                                        ActiveWindow::Netplay,
+                                        WindowKind::Netplay,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     40 => self.open_window(
-                                        ActiveWindow::CoreInfo,
+                                        WindowKind::CoreInfo,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     41 => self.open_window(
-                                        ActiveWindow::CoreOptions,
+                                        WindowKind::CoreOptions,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     42 => self.open_window(
-                                        ActiveWindow::MiscKeys,
+                                        WindowKind::MiscKeys,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     43 => self.open_window(
-                                        ActiveWindow::GuiOpt,
+                                        WindowKind::GuiOpt,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
                                     ),
                                     44 => self.open_window(
-                                        ActiveWindow::About,
+                                        WindowKind::About,
                                         cfg,
                                         core.as_ref(),
                                         downloader,
@@ -726,100 +875,114 @@ impl GuiState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_and_draw_window(
         &mut self,
         c: &mut Canvas,
+        win_idx: usize,
+        win: GuiWindow,
+        focused: bool,
+        interactive: bool,
         cfg: &mut Config,
         core: &mut Option<LibretroCore>,
         input: &mut InputState,
         downloader: &CoreDownloader,
-    ) {
-        let win = self.active_window;
-        let (w, h) = window_size(win);
-        let x = self.win_x;
-        let y = self.win_y;
-        let title = window_title(win);
+    ) -> bool {
+        let x = win.x;
+        let y = win.y;
+        let w = win.w;
+        let h = win.h;
+        let title = window_title(win.kind);
 
-        c.draw_window(x, y, w, h, title);
-
-        let interactive = self.open_menu.is_none();
+        c.draw_window(x, y, w, h, title, focused, true);
 
         if interactive && self.mouse_clicked {
             // Close button [X]
             if point_in(self.mouse_x, self.mouse_y, x + w - 13, y + 3, 10, 9) {
-                self.active_window = ActiveWindow::None;
-                self.focused_field = TextField::None;
-                input.rebinding = None;
-                return;
+                return true;
+            }
+            // Bottom-right resize grip (10x10 corner hit area)
+            if point_in(self.mouse_x, self.mouse_y, x + w - 10, y + h - 10, 10, 10) {
+                self.drag_mode = DragMode::Resize {
+                    win_idx,
+                    start_mx: self.mouse_x,
+                    start_my: self.mouse_y,
+                    start_w: w,
+                    start_h: h,
+                };
+                return false;
             }
             // Title bar drag
             if point_in(self.mouse_x, self.mouse_y, x + 2, y + 2, w - 16, 11) {
-                self.dragging = true;
-                self.drag_off_x = self.mouse_x - x;
-                self.drag_off_y = self.mouse_y - y;
+                self.drag_mode = DragMode::Move {
+                    win_idx,
+                    off_x: self.mouse_x - x,
+                    off_y: self.mouse_y - y,
+                };
             }
         }
 
         let blink = (self.frame_count / 20) % 2 == 0;
+        let body_interactive = interactive && self.drag_mode == DragMode::None;
 
-        match win {
-            ActiveWindow::Load(mode) => {
-                self.draw_load_window(c, x, y, w, h, mode, interactive, cfg, core, downloader);
+        match win.kind {
+            WindowKind::Load(mode) => {
+                self.draw_load_window(c, x, y, w, h, mode, body_interactive, cfg, core, downloader);
             }
-            ActiveWindow::CoreDownloader => {
-                self.draw_downloader_window(c, x, y, w, h, interactive, blink, downloader);
+            WindowKind::CoreDownloader => {
+                self.draw_downloader_window(c, x, y, w, h, body_interactive, blink, downloader);
             }
-            ActiveWindow::PickState => {
-                self.draw_pick_state_window(c, x, y, w, h, interactive, core);
+            WindowKind::PickState => {
+                self.draw_pick_state_window(c, x, y, w, h, body_interactive, core);
             }
-            ActiveWindow::ConfigInput => {
-                self.draw_input_window(c, x, y, w, h, interactive, cfg, input);
+            WindowKind::ConfigInput => {
+                self.draw_input_window(c, x, y, w, h, body_interactive, cfg, input);
             }
-            ActiveWindow::ConfigVideo => {
-                self.draw_video_window(c, x, y, w, h, interactive, cfg);
+            WindowKind::ConfigVideo => {
+                self.draw_video_window(c, x, y, w, h, body_interactive, cfg);
             }
-            ActiveWindow::ConfigSound => {
-                self.draw_sound_window(c, x, y, w, h, interactive, cfg);
+            WindowKind::ConfigSound => {
+                self.draw_sound_window(c, x, y, w, h, body_interactive, cfg);
             }
-            ActiveWindow::ConfigSpeed => {
-                self.draw_speed_window(c, x, y, w, h, interactive, cfg);
+            WindowKind::ConfigSpeed => {
+                self.draw_speed_window(c, x, y, w, h, body_interactive, cfg);
             }
-            ActiveWindow::ConfigOptions => {
-                self.draw_options_window(c, x, y, w, h, interactive, cfg);
+            WindowKind::ConfigOptions => {
+                self.draw_options_window(c, x, y, w, h, body_interactive, cfg);
             }
-            ActiveWindow::ConfigPaths => {
-                self.draw_paths_window(c, x, y, w, h, interactive, blink, cfg);
+            WindowKind::ConfigPaths => {
+                self.draw_paths_window(c, x, y, w, h, body_interactive, blink, cfg);
             }
-            ActiveWindow::CheatAdd => {
-                self.draw_cheat_add_window(c, x, y, w, h, interactive, blink, core);
+            WindowKind::CheatAdd => {
+                self.draw_cheat_add_window(c, x, y, w, h, body_interactive, blink, core);
             }
-            ActiveWindow::CheatBrowse => {
-                self.draw_cheat_browse_window(c, x, y, w, h, interactive, core);
+            WindowKind::CheatBrowse => {
+                self.draw_cheat_browse_window(c, x, y, w, h, body_interactive, core);
             }
-            ActiveWindow::GuiOpt => {
-                self.draw_gui_opt_window(c, x, y, w, h, interactive, cfg);
+            WindowKind::GuiOpt => {
+                self.draw_gui_opt_window(c, x, y, w, h, body_interactive, cfg);
             }
-            ActiveWindow::CoreInfo => {
+            WindowKind::CoreInfo => {
                 self.draw_core_info_window(c, x, y, w, h, core);
             }
-            ActiveWindow::CoreOptions => {
-                self.draw_core_options_window(c, x, y, w, h, interactive, core);
+            WindowKind::CoreOptions => {
+                self.draw_core_options_window(c, x, y, w, h, body_interactive, core);
             }
-            ActiveWindow::MiscKeys => {
+            WindowKind::MiscKeys => {
                 self.draw_misc_keys_window(c, x, y);
             }
-            ActiveWindow::About => {
+            WindowKind::About => {
                 self.draw_about_window(c, x, y, w);
             }
-            ActiveWindow::Netplay => {
+            WindowKind::Netplay => {
                 c.draw_text(x + 8, y + 22, "LOCAL LIBRETRO FRONTEND", c.pal.text);
                 c.divider(x + 8, y + 32, w - 16);
                 c.draw_text(x + 8, y + 38, "NETPLAY: NOT ACTIVE", c.pal.text_dim);
                 c.draw_text(x + 8, y + 50, "USE GAME->GET CORES TO", c.pal.text_accent);
                 c.draw_text(x + 8, y + 60, "DOWNLOAD CORES ONLINE.", c.pal.text_accent);
             }
-            ActiveWindow::None => {}
         }
+        false
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -840,9 +1003,9 @@ impl GuiState {
             .as_ref()
             .map(|cr| format!("CORE: {}", cr.info.name.to_uppercase()))
             .unwrap_or_else(|| "CORE: NONE".into());
-        c.draw_text_clipped(x + 6, y + 19, 21, &core_label, c.pal.text_accent);
+        let max_core_chars = ((w - 110) / 6).max(6) as usize;
+        c.draw_text_clipped(x + 6, y + 19, max_core_chars, &core_label, c.pal.text_accent);
 
-        // Mode buttons: ROM / CORE / GET
         let rom_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 98, y + 17, 28, 11);
         let core_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 68, y + 17, 32, 11);
         let get_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 34, y + 17, 28, 11);
@@ -852,19 +1015,18 @@ impl GuiState {
         c.draw_button(x + w - 34, y + 17, 28, 11, "GET", get_hov, false);
 
         if rom_hov && self.mouse_clicked && mode != LoadMode::Rom {
-            self.open_window(ActiveWindow::Load(LoadMode::Rom), cfg, core.as_ref(), downloader);
+            self.open_window(WindowKind::Load(LoadMode::Rom), cfg, core.as_ref(), downloader);
             return;
         }
         if core_hov && self.mouse_clicked && mode != LoadMode::Core {
-            self.open_window(ActiveWindow::Load(LoadMode::Core), cfg, core.as_ref(), downloader);
+            self.open_window(WindowKind::Load(LoadMode::Core), cfg, core.as_ref(), downloader);
             return;
         }
         if get_hov && self.mouse_clicked {
-            self.open_window(ActiveWindow::CoreDownloader, cfg, core.as_ref(), downloader);
+            self.open_window(WindowKind::CoreDownloader, cfg, core.as_ref(), downloader);
             return;
         }
 
-        // Current path line
         let path_str = self.browser_dir.to_string_lossy().to_uppercase();
         let max_p = ((w - 14) / 6).max(1) as usize;
         let disp_path = if path_str.chars().count() > max_p {
@@ -875,19 +1037,19 @@ impl GuiState {
         };
         c.draw_text_flat(x + 6, y + 31, &disp_path, c.pal.text_dim);
 
-        // Two-pane lists with visual scrollbars
+        // Two-pane lists adapt dynamically to resized window width & height
         let list_y = y + 40;
-        let list_h = h - 62;
-        let files_w = 138;
+        let list_h = (h - 62).max(24);
+        let inner_w = w - 12;
+        let files_w = ((inner_w * 62) / 100).max(80);
         let dirs_x = x + 6 + files_w + 4;
-        let dirs_w = w - 12 - files_w - 4;
+        let dirs_w = (inner_w - files_w - 4).max(40);
         let row_h = 9;
         let visible_rows = ((list_h - 4) / row_h).max(1) as usize;
 
         c.sunken_box(x + 6, list_y, files_w, list_h, c.pal.list_bg);
         c.sunken_box(dirs_x, list_y, dirs_w, list_h, c.pal.list_bg);
 
-        // Mouse wheel scrolling
         if interactive && self.scroll_delta != 0 {
             if point_in(self.mouse_x, self.mouse_y, x + 6, list_y, files_w, list_h) {
                 let max_s = self.browser_files.len().saturating_sub(visible_rows);
@@ -900,7 +1062,7 @@ impl GuiState {
             }
         }
 
-        // Files list
+        let file_max_chars = ((files_w - 14) / 6).max(4) as usize;
         if self.browser_files.is_empty() {
             c.draw_text_flat(x + 11, list_y + 6, "(NO FILES)", c.pal.text_dim);
         } else {
@@ -915,7 +1077,7 @@ impl GuiState {
                     c.fill_rect(x + 8, ry, files_w - 10, row_h, c.pal.list_sel);
                 }
                 let col = if selected { c.pal.text_accent } else { c.pal.text };
-                c.draw_text_clipped_flat(x + 10, ry + 1, 20, &self.browser_files[idx], col);
+                c.draw_text_clipped_flat(x + 10, ry + 1, file_max_chars, &self.browser_files[idx], col);
 
                 if interactive
                     && self.mouse_clicked
@@ -939,7 +1101,7 @@ impl GuiState {
             self.browser_files.len(),
         );
 
-        // Directories list
+        let dir_max_chars = ((dirs_w - 14) / 6).max(4) as usize;
         for row in 0..visible_rows {
             let idx = self.browser_dir_scroll + row;
             if idx >= self.browser_dirs.len() {
@@ -955,7 +1117,7 @@ impl GuiState {
             c.draw_text_clipped_flat(
                 dirs_x + 4,
                 ry + 1,
-                ((dirs_w - 14) / 6).max(1) as usize,
+                dir_max_chars,
                 &label,
                 if hov { c.pal.text_accent } else { c.pal.text_green },
             );
@@ -982,7 +1144,6 @@ impl GuiState {
             self.browser_dirs.len(),
         );
 
-        // Bottom toolbar
         let btn_y = y + h - 18;
         let load_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 46, 12);
         c.draw_button(x + 6, btn_y, 46, 12, "LOAD", load_hov, false);
@@ -1013,11 +1174,11 @@ impl GuiState {
         match mode {
             LoadMode::Rom => {
                 self.pending_actions.push(GuiAction::LoadRom(path));
-                self.active_window = ActiveWindow::None;
+                self.close_window_kind(WindowKind::Load(LoadMode::Rom));
             }
             LoadMode::Core => {
                 self.pending_actions.push(GuiAction::LoadCore(path));
-                self.active_window = ActiveWindow::None;
+                self.close_window_kind(WindowKind::Load(LoadMode::Core));
             }
         }
     }
@@ -1036,7 +1197,7 @@ impl GuiState {
     ) {
         c.draw_text(x + 6, y + 20, "FIND:", c.pal.text);
         let inp_x = x + 38;
-        let inp_w = w - 92;
+        let inp_w = (w - 92).max(40);
         let inp_hov = interactive && point_in(self.mouse_x, self.mouse_y, inp_x, y + 17, inp_w, 11);
         if inp_hov && self.mouse_clicked {
             self.focused_field = TextField::DownloaderFilter;
@@ -1069,7 +1230,7 @@ impl GuiState {
         }
 
         let list_y = y + 31;
-        let list_h = h - 70;
+        let list_h = (h - 70).max(24);
         let row_h = 9;
         let visible_rows = ((list_h - 4) / row_h).max(1) as usize;
         c.sunken_box(x + 6, list_y, w - 12, list_h, c.pal.list_bg);
@@ -1083,6 +1244,7 @@ impl GuiState {
                 (self.dl_scroll as i32 - self.scroll_delta).clamp(0, max_s as i32) as usize;
         }
 
+        let max_name_chars = ((w - 52) / 6).max(8) as usize;
         if filtered.is_empty() {
             let msg = match downloader.status() {
                 DownloadStatus::FetchingIndex => "FETCHING CORES FROM BUILDBOT...",
@@ -1103,7 +1265,7 @@ impl GuiState {
                     c.fill_rect(x + 8, ry, w - 22, row_h, c.pal.list_sel);
                 }
                 let col = if selected { c.pal.text_accent } else { c.pal.text };
-                c.draw_text_clipped_flat(x + 10, ry + 1, 26, &cr.display_name, col);
+                c.draw_text_clipped_flat(x + 10, ry + 1, max_name_chars, &cr.display_name, col);
                 if cr.installed {
                     c.draw_text_flat(x + w - 38, ry + 1, "[OK]", c.pal.text_green);
                 }
@@ -1129,6 +1291,7 @@ impl GuiState {
         );
 
         let st_y = list_y + list_h + 4;
+        let max_st_chars = ((w - 14) / 6).max(12) as usize;
         match downloader.status() {
             DownloadStatus::Idle => {
                 c.draw_text(x + 6, st_y, "READY - SELECT A CORE", c.pal.text_dim);
@@ -1154,7 +1317,7 @@ impl GuiState {
                 } else {
                     format!("DL {} ({}KB)", core_name, kb)
                 };
-                c.draw_text_clipped(x + 6, st_y, 36, &msg, c.pal.text_accent);
+                c.draw_text_clipped(x + 6, st_y, max_st_chars, &msg, c.pal.text_accent);
                 let ratio = total
                     .map(|t| (downloaded as f32) / (t.max(1) as f32))
                     .unwrap_or(0.5);
@@ -1164,7 +1327,7 @@ impl GuiState {
                 c.draw_text_clipped(
                     x + 6,
                     st_y,
-                    36,
+                    max_st_chars,
                     &format!("EXTRACTING {}...", core_name),
                     c.pal.text_accent,
                 );
@@ -1174,26 +1337,26 @@ impl GuiState {
                 c.draw_text_clipped(
                     x + 6,
                     st_y,
-                    36,
+                    max_st_chars,
                     &format!("INSTALLED {}!", core_name),
                     c.pal.text_green,
                 );
             }
             DownloadStatus::Error(err) => {
-                c.draw_text_clipped(x + 6, st_y, 36, &err, c.pal.text_red);
+                c.draw_text_clipped(x + 6, st_y, max_st_chars, &err, c.pal.text_red);
             }
         }
 
         let btn_y = y + h - 18;
         let dl_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 60, 12);
         let ld_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 70, btn_y, 52, 12);
-        let up_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 38, btn_y, 15, 12);
-        let dn_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 21, btn_y, 15, 12);
+        let up_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 46, btn_y, 15, 12);
+        let dn_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 29, btn_y, 15, 12);
 
         c.draw_button(x + 6, btn_y, 60, 12, "DOWNLOAD", dl_hov, false);
         c.draw_button(x + 70, btn_y, 52, 12, "LOAD", ld_hov, false);
-        c.draw_button(x + w - 38, btn_y, 15, 12, "↑", up_hov, false);
-        c.draw_button(x + w - 21, btn_y, 15, 12, "↓", dn_hov, false);
+        c.draw_button(x + w - 46, btn_y, 15, 12, "↑", up_hov, false);
+        c.draw_button(x + w - 29, btn_y, 15, 12, "↓", dn_hov, false);
 
         if dl_hov && self.mouse_clicked && !downloader.is_busy() {
             if let Some(cr) = filtered.get(self.dl_selected) {
@@ -1205,7 +1368,6 @@ impl GuiState {
                 if cr.installed {
                     self.pending_actions
                         .push(GuiAction::LoadCore(Path::new(&cr.lib_name).to_path_buf()));
-                    self.active_window = ActiveWindow::None;
                 } else {
                     self.pending_actions
                         .push(GuiAction::Osd("DOWNLOAD CORE FIRST!".into()));
@@ -1362,16 +1524,17 @@ impl GuiState {
         let aspects = [
             AspectRatio::FourThree,
             AspectRatio::EightSeven,
+            AspectRatio::SixteenNine,
             AspectRatio::Stretch,
         ];
         for (i, ar) in aspects.iter().enumerate() {
-            let bx = x + 8 + (i as i32) * 62;
+            let bx = x + 8 + (i as i32) * 48;
             let by = y + 71;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 58, 12);
-            c.draw_button(bx, by, 58, 12, ar.name(), hov, cfg.video.aspect_ratio == *ar);
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 45, 12);
+            c.draw_button(bx, by, 45, 12, ar.name(), hov, cfg.video.aspect_ratio == *ar);
             if hov && self.mouse_clicked {
                 cfg.video.aspect_ratio = *ar;
-                self.pending_actions.push(GuiAction::SaveConfig);
+                self.pending_actions.push(GuiAction::ApplyVideo);
             }
         }
 
@@ -1623,7 +1786,7 @@ impl GuiState {
         core: &mut Option<LibretroCore>,
     ) {
         let list_y = y + 19;
-        let list_h = h - 42;
+        let list_h = (h - 42).max(20);
         c.sunken_box(x + 6, list_y, w - 12, list_h, c.pal.list_bg);
 
         let count = core.as_ref().map(|cr| cr.cheats.len()).unwrap_or(0);
@@ -1632,6 +1795,7 @@ impl GuiState {
         } else if let Some(cr) = core.as_mut() {
             let row_h = 9;
             let visible_rows = ((list_h - 4) / row_h).max(1) as usize;
+            let max_chars = ((w - 22) / 6).max(8) as usize;
             for row in 0..visible_rows {
                 let idx = self.cheat_scroll + row;
                 if idx >= cr.cheats.len() {
@@ -1648,7 +1812,7 @@ impl GuiState {
                 c.draw_text_clipped_flat(
                     x + 10,
                     ry + 1,
-                    28,
+                    max_chars,
                     &line,
                     if ch.enabled { c.pal.text_green } else { c.pal.text_dim },
                 );
@@ -1735,7 +1899,7 @@ impl GuiState {
 
         c.divider(x + 8, y + 67, w - 16);
         c.draw_text(x + 8, y + 72, "WINDOW COLOR (R/G/B):", c.pal.text_dim);
-        let sw = w - 34;
+        let sw = (w - 34).max(40);
         let sliders = [
             ("R", y + 81, cfg.gui.win_r, 0x00E8_4848),
             ("G", y + 91, cfg.gui.win_g, 0x0048_E858),
@@ -1797,10 +1961,11 @@ impl GuiState {
         _h: i32,
         core: &Option<LibretroCore>,
     ) {
+        let max_c = ((w - 16) / 6).max(10) as usize;
         if let Some(cr) = core {
             let exts = cr.info.valid_extensions.join(" ").to_uppercase();
-            c.draw_text_clipped(x + 8, y + 20, 30, &format!("NAME: {}", cr.info.name), c.pal.text_accent);
-            c.draw_text_clipped(x + 8, y + 31, 30, &format!("VER:  {}", cr.info.version), c.pal.text);
+            c.draw_text_clipped(x + 8, y + 20, max_c, &format!("NAME: {}", cr.info.name), c.pal.text_accent);
+            c.draw_text_clipped(x + 8, y + 31, max_c, &format!("VER:  {}", cr.info.version), c.pal.text);
             c.divider(x + 8, y + 41, w - 16);
             c.draw_text(
                 x + 8,
@@ -1820,7 +1985,7 @@ impl GuiState {
                 &format!("AUDIO:{:.0} HZ", cr.info.sample_rate),
                 c.pal.text,
             );
-            c.draw_text_clipped(x + 8, y + 79, 30, &format!("EXTS: {}", exts), c.pal.text_dim);
+            c.draw_text_clipped(x + 8, y + 79, max_c, &format!("EXTS: {}", exts), c.pal.text_dim);
         } else {
             c.draw_text(x + 8, y + 22, "NO LIBRETRO CORE LOADED.", c.pal.text_dim);
             c.draw_text(x + 8, y + 36, "USE GAME->LOAD CORE OR", c.pal.text);
@@ -1849,7 +2014,7 @@ impl GuiState {
         }
 
         let list_y = y + 19;
-        let list_h = h - 40;
+        let list_h = (h - 40).max(20);
         let row_h = 10;
         let visible_rows = ((list_h - 4) / row_h).max(1) as usize;
         c.sunken_box(x + 6, list_y, w - 12, list_h, c.pal.list_bg);
@@ -1863,6 +2028,7 @@ impl GuiState {
                 .clamp(0, max_s as i32) as usize;
         }
 
+        let desc_chars = ((w - 96) / 6).max(8) as usize;
         for row in 0..visible_rows {
             let idx = self.core_opt_scroll + row;
             if idx >= opts.len() {
@@ -1874,7 +2040,7 @@ impl GuiState {
             if hov {
                 c.fill_rect(x + 8, ry, w - 22, row_h, c.pal.list_sel);
             }
-            c.draw_text_clipped_flat(x + 10, ry + 2, 20, &opt.description, c.pal.text);
+            c.draw_text_clipped_flat(x + 10, ry + 2, desc_chars, &opt.description, c.pal.text);
             let val = opt.values.get(opt.selected).map(|s| s.as_str()).unwrap_or("");
             c.draw_text_clipped_flat(x + w - 82, ry + 2, 11, val, c.pal.text_accent);
 
@@ -1931,49 +2097,58 @@ impl GuiState {
     }
 }
 
-fn window_size(win: ActiveWindow) -> (i32, i32) {
-    match win {
-        ActiveWindow::Load(_) => (238, 182),
-        ActiveWindow::CoreDownloader => (238, 184),
-        ActiveWindow::PickState => (172, 98),
-        ActiveWindow::ConfigInput => (216, 146),
-        ActiveWindow::ConfigVideo => (206, 160),
-        ActiveWindow::ConfigSound => (180, 72),
-        ActiveWindow::ConfigSpeed => (168, 74),
-        ActiveWindow::ConfigOptions => (172, 60),
-        ActiveWindow::ConfigPaths => (228, 134),
-        ActiveWindow::CheatAdd => (192, 88),
-        ActiveWindow::CheatBrowse => (212, 132),
-        ActiveWindow::GuiOpt => (212, 176),
-        ActiveWindow::CoreInfo => (204, 96),
-        ActiveWindow::CoreOptions => (228, 156),
-        ActiveWindow::MiscKeys => (180, 106),
-        ActiveWindow::About => (178, 92),
-        ActiveWindow::Netplay => (180, 78),
-        ActiveWindow::None => (0, 0),
+fn window_default_size(kind: WindowKind) -> (i32, i32) {
+    match kind {
+        WindowKind::Load(_) => (238, 182),
+        WindowKind::CoreDownloader => (238, 184),
+        WindowKind::PickState => (172, 98),
+        WindowKind::ConfigInput => (216, 146),
+        WindowKind::ConfigVideo => (210, 160),
+        WindowKind::ConfigSound => (180, 72),
+        WindowKind::ConfigSpeed => (168, 74),
+        WindowKind::ConfigOptions => (172, 60),
+        WindowKind::ConfigPaths => (228, 134),
+        WindowKind::CheatAdd => (192, 88),
+        WindowKind::CheatBrowse => (212, 132),
+        WindowKind::GuiOpt => (212, 176),
+        WindowKind::CoreInfo => (204, 96),
+        WindowKind::CoreOptions => (228, 156),
+        WindowKind::MiscKeys => (180, 106),
+        WindowKind::About => (178, 92),
+        WindowKind::Netplay => (180, 78),
     }
 }
 
-fn window_title(win: ActiveWindow) -> &'static str {
-    match win {
-        ActiveWindow::Load(LoadMode::Rom) => "LOAD GAME",
-        ActiveWindow::Load(LoadMode::Core) => "LOAD LIBRETRO CORE",
-        ActiveWindow::CoreDownloader => "CORE DOWNLOADER",
-        ActiveWindow::PickState => "PICK STATE",
-        ActiveWindow::ConfigInput => "INPUT CONFIG",
-        ActiveWindow::ConfigVideo => "VIDEO CONFIG",
-        ActiveWindow::ConfigSound => "SOUND CONFIG",
-        ActiveWindow::ConfigSpeed => "SPEED CONFIG",
-        ActiveWindow::ConfigOptions => "OPTIONS",
-        ActiveWindow::ConfigPaths => "PATHS CONFIG",
-        ActiveWindow::CheatAdd => "ADD CHEAT",
-        ActiveWindow::CheatBrowse => "BROWSE CHEATS",
-        ActiveWindow::GuiOpt => "GUI OPTIONS",
-        ActiveWindow::CoreInfo => "CORE INFO",
-        ActiveWindow::CoreOptions => "CORE OPTIONS",
-        ActiveWindow::MiscKeys => "MISC KEYS",
-        ActiveWindow::About => "ABOUT ZEMU",
-        ActiveWindow::Netplay => "NETPLAY",
-        ActiveWindow::None => "",
+fn window_min_size(kind: WindowKind) -> (i32, i32) {
+    match kind {
+        WindowKind::Load(_) => (184, 116),
+        WindowKind::CoreDownloader => (190, 126),
+        WindowKind::CoreOptions => (176, 92),
+        WindowKind::CheatBrowse => (164, 88),
+        WindowKind::ConfigPaths => (168, 132),
+        other => window_default_size(other),
+    }
+}
+
+fn window_title(kind: WindowKind) -> &'static str {
+    match kind {
+        WindowKind::Load(LoadMode::Rom) => "LOAD GAME",
+        WindowKind::Load(LoadMode::Core) => "LOAD LIBRETRO CORE",
+        WindowKind::CoreDownloader => "CORE DOWNLOADER",
+        WindowKind::PickState => "PICK STATE",
+        WindowKind::ConfigInput => "INPUT CONFIG",
+        WindowKind::ConfigVideo => "VIDEO CONFIG",
+        WindowKind::ConfigSound => "SOUND CONFIG",
+        WindowKind::ConfigSpeed => "SPEED CONFIG",
+        WindowKind::ConfigOptions => "OPTIONS",
+        WindowKind::ConfigPaths => "PATHS CONFIG",
+        WindowKind::CheatAdd => "ADD CHEAT",
+        WindowKind::CheatBrowse => "BROWSE CHEATS",
+        WindowKind::GuiOpt => "GUI OPTIONS",
+        WindowKind::CoreInfo => "CORE INFO",
+        WindowKind::CoreOptions => "CORE OPTIONS",
+        WindowKind::MiscKeys => "MISC KEYS",
+        WindowKind::About => "ABOUT ZEMU",
+        WindowKind::Netplay => "NETPLAY",
     }
 }
