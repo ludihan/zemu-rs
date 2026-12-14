@@ -71,6 +71,7 @@ struct App {
     window: Option<Rc<Window>>,
     _context: Option<Context<Rc<Window>>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    surface_size: (u32, u32),
 
     core: Option<LibretroCore>,
     audio: AudioOutput,
@@ -113,6 +114,7 @@ impl App {
             window: None,
             _context: None,
             surface: None,
+            surface_size: (0, 0),
             core: None,
             audio,
             input: InputState::new(),
@@ -467,8 +469,13 @@ impl App {
         let Some(surface) = self.surface.as_mut() else {
             return;
         };
-        if let (Some(nw), Some(nh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
-            let _ = surface.resize(nw, nh);
+        if self.surface_size != (size.width, size.height) {
+            if let (Some(nw), Some(nh)) =
+                (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+            {
+                let _ = surface.resize(nw, nh);
+                self.surface_size = (size.width, size.height);
+            }
         }
 
         let (src_w, src_h, src_slice): (usize, usize, &[u32]) = if self.gui.visible {

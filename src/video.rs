@@ -57,7 +57,7 @@ pub fn compute_viewport(
 pub fn present_frame(
     dst: &mut [u32],
     dst_w: usize,
-    _dst_h: usize,
+    dst_h: usize,
     src: &[u32],
     src_w: usize,
     src_h: usize,
@@ -65,23 +65,82 @@ pub fn present_frame(
     filter: VideoFilter,
     apply_filter: bool,
 ) {
-    dst.fill(0x0000_0000);
     if vp.w == 0 || vp.h == 0 || src_w == 0 || src_h == 0 || src.len() < src_w * src_h {
+        dst.fill(0x0000_0000);
         return;
+    }
+
+    // Only clear letterbox/pillarbox bars when viewport doesn't fill the full window
+    if vp.x > 0 || vp.y > 0 || vp.w < dst_w || vp.h < dst_h {
+        // Top & bottom bars
+        if vp.y > 0 {
+            dst[..vp.y * dst_w].fill(0);
+        }
+        let bot_start = (vp.y + vp.h).min(dst_h) * dst_w;
+        if bot_start < dst.len() {
+            dst[bot_start..].fill(0);
+        }
+        // Left & right bars
+        if vp.x > 0 || vp.x + vp.w < dst_w {
+            for dy in 0..vp.h {
+                let row = (vp.y + dy) * dst_w;
+                if vp.x > 0 {
+                    dst[row..row + vp.x].fill(0);
+                }
+                let rx = vp.x + vp.w;
+                if rx < dst_w {
+                    dst[row + rx..row + dst_w].fill(0);
+                }
+            }
+        }
     }
 
     let eff_filter = if apply_filter { filter } else { VideoFilter::None };
 
-    for dy in 0..vp.h {
-        let out_y = vp.y + dy;
-        let dst_row = out_y * dst_w;
+    // Fast path for unfiltered nearest-neighbor (used by GUI and default game mode):
+    // precompute X map once, render each unique source row once, memcpy duplicate vertical rows.
+    if eff_filter == VideoFilter::None {
+        let mut x_map = Vec::with_capacity(vp.w);
+        for dx in 0..vp.w {
+            x_map.push((dx * src_w) / vp.w);
+        }
 
+        let mut prev_sy = usize::MAX;
+        let mut prev_out_row = 0usize;
+
+        for dy in 0..vp.h {
+            let sy = (dy * src_h) / vp.h;
+            let out_row = (vp.y + dy) * dst_w + vp.x;
+            if sy == prev_sy {
+                dst.copy_within(prev_out_row..prev_out_row + vp.w, out_row);
+            } else {
+                let src_row = &src[sy * src_w..(sy + 1) * src_w];
+                let dst_slice = &mut dst[out_row..out_row + vp.w];
+                for (out_px, &sx) in dst_slice.iter_mut().zip(x_map.iter()) {
+                    *out_px = src_row[sx];
+                }
+                prev_sy = sy;
+                prev_out_row = out_row;
+            }
+        }
+        return;
+    }
+
+    // Filtered path with precomputed X map
+    let mut x_map = Vec::with_capacity(vp.w);
+    if eff_filter != VideoFilter::Interpolation {
+        for dx in 0..vp.w {
+            x_map.push((dx * src_w) / vp.w);
+        }
+    }
+
+    for dy in 0..vp.h {
+        let out_row = (vp.y + dy) * dst_w + vp.x;
         let fy = (dy as f32) * (src_h as f32) / (vp.h as f32);
         let sy0 = (fy as usize).min(src_h - 1);
         let sy1 = (sy0 + 1).min(src_h - 1);
         let wy = ((fy - sy0 as f32) * 256.0) as u32;
 
-        // Scanline darkening factor on odd display rows when scaled >= 2x
         let is_scanline = (dy & 1) == 1 && vp.h >= src_h * 2;
         let scan_mul: u32 = match eff_filter {
             VideoFilter::Scanlines25 if is_scanline => 192,
@@ -91,22 +150,24 @@ pub fn present_frame(
             _ => 256,
         };
 
-        for dx in 0..vp.w {
-            let mut pixel = if eff_filter == VideoFilter::Interpolation {
-                let fx = (dx as f32) * (src_w as f32) / (vp.w as f32);
+        let dst_slice = &mut dst[out_row..out_row + vp.w];
+        let src_row0 = &src[sy0 * src_w..(sy0 + 1) * src_w];
+
+        if eff_filter == VideoFilter::Interpolation {
+            let src_row1 = &src[sy1 * src_w..(sy1 + 1) * src_w];
+            let scale_x = (src_w as f32) / (vp.w as f32);
+            for (dx, out_px) in dst_slice.iter_mut().enumerate() {
+                let fx = (dx as f32) * scale_x;
                 let sx0 = (fx as usize).min(src_w - 1);
                 let sx1 = (sx0 + 1).min(src_w - 1);
                 let wx = ((fx - sx0 as f32) * 256.0) as u32;
-                let p00 = src[sy0 * src_w + sx0];
-                let p10 = src[sy0 * src_w + sx1];
-                let p01 = src[sy1 * src_w + sx0];
-                let p11 = src[sy1 * src_w + sx1];
-                bilerp(p00, p10, p01, p11, wx, wy)
-            } else {
-                let sx = (dx * src_w) / vp.w;
-                src[sy0 * src_w + sx]
-            };
+                *out_px = bilerp(src_row0[sx0], src_row0[sx1], src_row1[sx0], src_row1[sx1], wx, wy);
+            }
+            continue;
+        }
 
+        for (dx, (out_px, &sx)) in dst_slice.iter_mut().zip(x_map.iter()).enumerate() {
+            let mut pixel = src_row0[sx];
             match eff_filter {
                 VideoFilter::Greyscale => {
                     let r = (pixel >> 16) & 0xFF;
@@ -144,8 +205,7 @@ pub fn present_frame(
                 let b = ((pixel & 0xFF) * scan_mul) >> 8;
                 pixel = (r << 16) | (g << 8) | b;
             }
-
-            dst[dst_row + vp.x + dx] = pixel;
+            *out_px = pixel;
         }
     }
 }
@@ -178,11 +238,13 @@ pub fn resample_to(
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 || src.len() < src_w * src_h || dst.len() != dst_w * dst_h {
         return;
     }
+    let x_map: Vec<usize> = (0..dst_w).map(|x| (x * src_w) / dst_w).collect();
     for y in 0..dst_h {
         let sy = (y * src_h) / dst_h;
-        for x in 0..dst_w {
-            let sx = (x * src_w) / dst_w;
-            dst[y * dst_w + x] = src[sy * src_w + sx];
+        let src_row = &src[sy * src_w..(sy + 1) * src_w];
+        let dst_row = &mut dst[y * dst_w..(y + 1) * dst_w];
+        for (out, &sx) in dst_row.iter_mut().zip(x_map.iter()) {
+            *out = src_row[sx];
         }
     }
 }

@@ -134,13 +134,25 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha_256: u32) {
-        let x0 = x.max(0);
-        let y0 = y.max(0);
-        let x1 = (x + w).min(self.w as i32);
-        let y1 = (y + h).min(self.h as i32);
+        let x0 = x.max(0) as usize;
+        let y0 = y.max(0) as usize;
+        let x1 = (x + w).min(self.w as i32).max(0) as usize;
+        let y1 = (y + h).min(self.h as i32).max(0) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let inv = 256 - alpha_256;
+        let sr = ((color >> 16) & 0xFF) * alpha_256;
+        let sg = ((color >> 8) & 0xFF) * alpha_256;
+        let sb = (color & 0xFF) * alpha_256;
         for py in y0..y1 {
-            for px in x0..x1 {
-                self.blend_pixel(px, py, color, alpha_256);
+            let row = &mut self.buf[py * self.w + x0..py * self.w + x1];
+            for px in row.iter_mut() {
+                let dst = *px;
+                let r = (sr + (((dst >> 16) & 0xFF) * inv)) >> 8;
+                let g = (sg + (((dst >> 8) & 0xFF) * inv)) >> 8;
+                let b = (sb + ((dst & 0xFF) * inv)) >> 8;
+                *px = (r << 16) | (g << 8) | b;
             }
         }
     }
@@ -149,23 +161,32 @@ impl<'a> Canvas<'a> {
         if w <= 0 || h <= 0 {
             return;
         }
-        let x0 = x.max(0);
-        let x1 = (x + w).min(self.w as i32);
+        let x0 = x.max(0) as usize;
+        let x1 = (x + w).min(self.w as i32).max(0) as usize;
+        if x0 >= x1 {
+            return;
+        }
         let den = (h - 1).max(1);
+        let inv = 256u32.saturating_sub(alpha);
         for dy in 0..h {
             let py = y + dy;
             if py < 0 || py >= self.h as i32 {
                 continue;
             }
             let col = lerp_color(top, bot, dy, den);
+            let row = &mut self.buf[py as usize * self.w + x0..py as usize * self.w + x1];
             if alpha >= 256 {
-                let row = py as usize * self.w;
-                for px in x0..x1 {
-                    self.buf[row + px as usize] = col;
-                }
+                row.fill(col);
             } else {
-                for px in x0..x1 {
-                    self.blend_pixel(px, py, col, alpha);
+                let sr = ((col >> 16) & 0xFF) * alpha;
+                let sg = ((col >> 8) & 0xFF) * alpha;
+                let sb = (col & 0xFF) * alpha;
+                for px in row.iter_mut() {
+                    let dst = *px;
+                    let r = (sr + (((dst >> 16) & 0xFF) * inv)) >> 8;
+                    let g = (sg + (((dst >> 8) & 0xFF) * inv)) >> 8;
+                    let b = (sb + ((dst & 0xFF) * inv)) >> 8;
+                    *px = (r << 16) | (g << 8) | b;
                 }
             }
         }
@@ -277,14 +298,17 @@ impl<'a> Canvas<'a> {
         let title_col = if focused { self.pal.text } else { self.pal.text_dim };
         self.draw_text_clipped(x + 6, y + 4, max_title_chars, title, title_col);
 
-        // Close button [X]
-        let cx = x + w - 13;
+        // Close button [X] (9x9 with exact 1px symmetric margin around a crisp 5x5 X)
+        let cx = x + w - 12;
         let cy = y + 3;
-        self.fill_vgrad(cx + 1, cy + 1, 8, 7, self.pal.btn_top, self.pal.btn_bot, 256);
-        self.rect_outline(cx, cy, 10, 9, self.pal.outer_border);
-        self.hline(cx + 1, cy + 1, 8, self.pal.win_hi);
+        self.fill_vgrad(cx + 1, cy + 1, 7, 7, self.pal.btn_top, self.pal.btn_bot, 256);
+        self.rect_outline(cx, cy, 9, 9, self.pal.outer_border);
+        self.hline(cx + 1, cy + 1, 7, self.pal.win_hi);
         self.vline(cx + 1, cy + 1, 7, self.pal.win_hi);
-        self.draw_text_flat(cx + 3, cy + 2, "X", self.pal.text);
+        for i in 0..5 {
+            self.put_pixel(cx + 2 + i, cy + 2 + i, self.pal.text);
+            self.put_pixel(cx + 6 - i, cy + 2 + i, self.pal.text);
+        }
 
         // Subtle diagonal resize grip in bottom-right corner
         if resizable {
