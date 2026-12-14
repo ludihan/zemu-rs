@@ -1,7 +1,7 @@
+use super::ffi::{self, RawCoreApi, RawCoreOption};
 use super::sys::*;
-use libloading::{Library, Symbol};
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -92,6 +92,89 @@ impl Default for CallbackState {
     }
 }
 
+impl CallbackState {
+    fn install_options(&mut self, parsed: Vec<RawCoreOption>) {
+        self.options.clear();
+        self.option_cstrings.clear();
+        for opt in parsed {
+            if let Some(val) = opt.values.get(opt.selected) {
+                if let Ok(cstr) = CString::new(val.as_str()) {
+                    self.option_cstrings.insert(opt.key.clone(), cstr);
+                }
+            }
+            self.options.push(CoreOption {
+                key: opt.key,
+                description: opt.description,
+                values: opt.values,
+                selected: opt.selected,
+            });
+        }
+        self.options_updated = true;
+    }
+
+    /// 100% safe slice-based pixel format decoder (no raw pointer arithmetic).
+    fn decode_video_frame(&mut self, raw_bytes: &[u8], width: usize, height: usize, pitch: usize) {
+        self.frame_width = width as u32;
+        self.frame_height = height as u32;
+        self.frame_buf.resize(width * height, 0);
+
+        match self.pixel_format {
+            RETRO_PIXEL_FORMAT_XRGB8888 => {
+                let row_bytes = width * 4;
+                for (y, src_row) in raw_bytes.chunks_exact(pitch).take(height).enumerate() {
+                    if src_row.len() < row_bytes {
+                        break;
+                    }
+                    let dst_row = &mut self.frame_buf[y * width..(y + 1) * width];
+                    for (dst, px) in dst_row.iter_mut().zip(src_row[..row_bytes].chunks_exact(4)) {
+                        let v = u32::from_ne_bytes([px[0], px[1], px[2], px[3]]);
+                        *dst = v & 0x00FF_FFFF;
+                    }
+                }
+            }
+            RETRO_PIXEL_FORMAT_RGB565 => {
+                let row_bytes = width * 2;
+                for (y, src_row) in raw_bytes.chunks_exact(pitch).take(height).enumerate() {
+                    if src_row.len() < row_bytes {
+                        break;
+                    }
+                    let dst_row = &mut self.frame_buf[y * width..(y + 1) * width];
+                    for (dst, px) in dst_row.iter_mut().zip(src_row[..row_bytes].chunks_exact(2)) {
+                        let p = u16::from_ne_bytes([px[0], px[1]]);
+                        let r = ((p >> 11) & 0x1F) as u32;
+                        let g = ((p >> 5) & 0x3F) as u32;
+                        let b = (p & 0x1F) as u32;
+                        let r8 = (r << 3) | (r >> 2);
+                        let g8 = (g << 2) | (g >> 4);
+                        let b8 = (b << 3) | (b >> 2);
+                        *dst = (r8 << 16) | (g8 << 8) | b8;
+                    }
+                }
+            }
+            _ => {
+                let row_bytes = width * 2;
+                for (y, src_row) in raw_bytes.chunks_exact(pitch).take(height).enumerate() {
+                    if src_row.len() < row_bytes {
+                        break;
+                    }
+                    let dst_row = &mut self.frame_buf[y * width..(y + 1) * width];
+                    for (dst, px) in dst_row.iter_mut().zip(src_row[..row_bytes].chunks_exact(2)) {
+                        let p = u16::from_ne_bytes([px[0], px[1]]);
+                        let r = ((p >> 10) & 0x1F) as u32;
+                        let g = ((p >> 5) & 0x1F) as u32;
+                        let b = (p & 0x1F) as u32;
+                        let r8 = (r << 3) | (r >> 2);
+                        let g8 = (g << 3) | (g >> 2);
+                        let b8 = (b << 3) | (b >> 2);
+                        *dst = (r8 << 16) | (g8 << 8) | b8;
+                    }
+                }
+            }
+        }
+        self.frame_updated = true;
+    }
+}
+
 static CB_STATE: OnceLock<Mutex<CallbackState>> = OnceLock::new();
 
 fn cb_state() -> &'static Mutex<CallbackState> {
@@ -103,330 +186,140 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
         return false;
     };
 
-    match cmd {
-        RETRO_ENVIRONMENT_GET_CAN_DUPE => {
-            if !data.is_null() {
-                unsafe { *(data as *mut bool) = true };
-                return true;
+    // SAFETY: Each environment command dispatches to audited `ffi` helpers matching the libretro C ABI.
+    unsafe {
+        match cmd {
+            RETRO_ENVIRONMENT_GET_CAN_DUPE => ffi::write_out(data, true),
+            RETRO_ENVIRONMENT_GET_OVERSCAN => ffi::write_out(data, false),
+            RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {
+                if let Some(fmt) = ffi::read_in::<c_int>(data) {
+                    if matches!(
+                        fmt,
+                        RETRO_PIXEL_FORMAT_0RGB1555
+                            | RETRO_PIXEL_FORMAT_XRGB8888
+                            | RETRO_PIXEL_FORMAT_RGB565
+                    ) {
+                        st.pixel_format = fmt;
+                        return true;
+                    }
+                }
+                false
             }
-            false
-        }
-        RETRO_ENVIRONMENT_GET_OVERSCAN => {
-            if !data.is_null() {
-                unsafe { *(data as *mut bool) = false };
-                return true;
-            }
-            false
-        }
-        RETRO_ENVIRONMENT_SET_PIXEL_FORMAT => {
-            if !data.is_null() {
-                let fmt = unsafe { *(data as *const c_int) };
-                if matches!(
-                    fmt,
-                    RETRO_PIXEL_FORMAT_0RGB1555
-                        | RETRO_PIXEL_FORMAT_XRGB8888
-                        | RETRO_PIXEL_FORMAT_RGB565
-                ) {
-                    st.pixel_format = fmt;
+            RETRO_ENVIRONMENT_SET_ROTATION => {
+                if let Some(rot) = ffi::read_in::<c_uint>(data) {
+                    st.rotation = rot % 4;
                     return true;
                 }
+                false
             }
-            false
-        }
-        RETRO_ENVIRONMENT_SET_ROTATION => {
-            if !data.is_null() {
-                st.rotation = unsafe { *(data as *const c_uint) } % 4;
-                return true;
+            RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY
+            | RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY => {
+                ffi::write_out::<*const c_char>(data, st.system_dir.as_ptr())
             }
-            false
-        }
-        RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY | RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY => {
-            if !data.is_null() {
-                unsafe { *(data as *mut *const c_char) = st.system_dir.as_ptr() };
-                return true;
+            RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY => {
+                ffi::write_out::<*const c_char>(data, st.save_dir.as_ptr())
             }
-            false
-        }
-        RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY => {
-            if !data.is_null() {
-                unsafe { *(data as *mut *const c_char) = st.save_dir.as_ptr() };
-                return true;
+            RETRO_ENVIRONMENT_GET_LIBRETRO_PATH => {
+                ffi::write_out::<*const c_char>(data, st.core_path.as_ptr())
             }
-            false
-        }
-        RETRO_ENVIRONMENT_GET_LIBRETRO_PATH => {
-            if !data.is_null() {
-                unsafe { *(data as *mut *const c_char) = st.core_path.as_ptr() };
-                return true;
+            RETRO_ENVIRONMENT_SET_HW_RENDER => {
+                st.osd_messages
+                    .push("CORE REQUIRES OPENGL HW RENDER".into());
+                false
             }
-            false
-        }
-        RETRO_ENVIRONMENT_SET_HW_RENDER => {
-            st.osd_messages
-                .push("CORE REQUIRES OPENGL HW RENDER".into());
-            false
-        }
-        RETRO_ENVIRONMENT_GET_LOG_INTERFACE => false,
-        RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => true,
-        RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => {
-            if !data.is_null() {
-                st.support_no_game = unsafe { *(data as *const bool) };
-                return true;
+            RETRO_ENVIRONMENT_GET_LOG_INTERFACE => false,
+            RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => true,
+            RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => {
+                if let Some(val) = ffi::read_in::<bool>(data) {
+                    st.support_no_game = val;
+                    return true;
+                }
+                false
             }
-            false
-        }
-        RETRO_ENVIRONMENT_SET_MESSAGE => {
-            if !data.is_null() {
-                let msg = unsafe { &*(data as *const retro_message) };
-                if !msg.msg.is_null() {
-                    if let Ok(s) = unsafe { CStr::from_ptr(msg.msg) }.to_str() {
+            RETRO_ENVIRONMENT_SET_MESSAGE => {
+                if let Some(msg) = ffi::read_in::<retro_message>(data) {
+                    if let Some(s) = ffi::read_cstr(msg.msg) {
                         st.osd_messages.push(s.to_uppercase());
                     }
+                    return true;
                 }
-                return true;
+                false
             }
-            false
-        }
-        RETRO_ENVIRONMENT_SHUTDOWN => {
-            st.shutdown_requested = true;
-            true
-        }
-        RETRO_ENVIRONMENT_GET_FASTFORWARDING => {
-            if !data.is_null() {
-                unsafe { *(data as *mut bool) = st.fast_forwarding };
-                return true;
+            RETRO_ENVIRONMENT_SHUTDOWN => {
+                st.shutdown_requested = true;
+                true
             }
-            false
-        }
-        RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
-            if !data.is_null() {
-                // Bit 0: video, Bit 1: audio
-                unsafe { *(data as *mut c_int) = 0b11 };
-                return true;
-            }
-            false
-        }
-        RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION => {
-            if !data.is_null() {
-                unsafe { *(data as *mut c_uint) = 2 };
-                return true;
-            }
-            false
-        }
-        RETRO_ENVIRONMENT_SET_VARIABLES => {
-            if data.is_null() {
-                return false;
-            }
-            st.options.clear();
-            st.option_cstrings.clear();
-            let mut ptr = data as *const retro_variable;
-            unsafe {
-                while !(*ptr).key.is_null() && !(*ptr).value.is_null() {
-                    let key = CStr::from_ptr((*ptr).key).to_string_lossy().into_owned();
-                    let raw_val = CStr::from_ptr((*ptr).value).to_string_lossy().into_owned();
-                    if let Some((desc, opts_str)) = raw_val.split_once(';') {
-                        let values: Vec<String> = opts_str
-                            .trim()
-                            .split('|')
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        if !values.is_empty() {
-                            if let Ok(cstr) = CString::new(values[0].as_str()) {
-                                st.option_cstrings.insert(key.clone(), cstr);
-                            }
-                            st.options.push(CoreOption {
-                                key,
-                                description: desc.trim().to_string(),
-                                values,
-                                selected: 0,
-                            });
-                        }
-                    }
-                    ptr = ptr.add(1);
+            RETRO_ENVIRONMENT_GET_FASTFORWARDING => ffi::write_out(data, st.fast_forwarding),
+            RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => ffi::write_out::<c_int>(data, 0b11),
+            RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION => ffi::write_out::<c_uint>(data, 2),
+            RETRO_ENVIRONMENT_SET_VARIABLES => {
+                if let Some(opts) = ffi::parse_variables(data) {
+                    st.install_options(opts);
+                    return true;
                 }
+                false
             }
-            st.options_updated = true;
-            true
-        }
-        RETRO_ENVIRONMENT_SET_CORE_OPTIONS => {
-            if data.is_null() {
-                return false;
-            }
-            st.options.clear();
-            st.option_cstrings.clear();
-            let mut ptr = data as *const retro_core_option_definition;
-            unsafe {
-                while !(*ptr).key.is_null() {
-                    let key = CStr::from_ptr((*ptr).key).to_string_lossy().into_owned();
-                    let desc = if !(*ptr).desc.is_null() {
-                        CStr::from_ptr((*ptr).desc).to_string_lossy().into_owned()
-                    } else {
-                        key.clone()
-                    };
-                    let default_val = if !(*ptr).default_value.is_null() {
-                        Some(
-                            CStr::from_ptr((*ptr).default_value)
-                                .to_string_lossy()
-                                .into_owned(),
-                        )
-                    } else {
-                        None
-                    };
-                    let mut values = Vec::new();
-                    for v in &(*ptr).values {
-                        if v.value.is_null() {
-                            break;
-                        }
-                        values.push(CStr::from_ptr(v.value).to_string_lossy().into_owned());
-                    }
-                    if !values.is_empty() {
-                        let selected = default_val
-                            .as_deref()
-                            .and_then(|d| values.iter().position(|v| v == d))
-                            .unwrap_or(0);
-                        if let Ok(cstr) = CString::new(values[selected].as_str()) {
-                            st.option_cstrings.insert(key.clone(), cstr);
-                        }
-                        st.options.push(CoreOption {
-                            key,
-                            description: desc,
-                            values,
-                            selected,
-                        });
-                    }
-                    ptr = ptr.add(1);
+            RETRO_ENVIRONMENT_SET_CORE_OPTIONS => {
+                if let Some(opts) = ffi::parse_core_options_v1(data) {
+                    st.install_options(opts);
+                    return true;
                 }
+                false
             }
-            st.options_updated = true;
-            true
-        }
-        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => {
-            if data.is_null() {
-                return false;
-            }
-            let v2 = unsafe { &*(data as *const retro_core_options_v2) };
-            if v2.definitions.is_null() {
-                return false;
-            }
-            st.options.clear();
-            st.option_cstrings.clear();
-            let mut ptr = v2.definitions;
-            unsafe {
-                while !(*ptr).key.is_null() {
-                    let key = CStr::from_ptr((*ptr).key).to_string_lossy().into_owned();
-                    let desc = if !(*ptr).desc.is_null() {
-                        CStr::from_ptr((*ptr).desc).to_string_lossy().into_owned()
-                    } else {
-                        key.clone()
-                    };
-                    let default_val = if !(*ptr).default_value.is_null() {
-                        Some(
-                            CStr::from_ptr((*ptr).default_value)
-                                .to_string_lossy()
-                                .into_owned(),
-                        )
-                    } else {
-                        None
-                    };
-                    let mut values = Vec::new();
-                    for v in &(*ptr).values {
-                        if v.value.is_null() {
-                            break;
-                        }
-                        values.push(CStr::from_ptr(v.value).to_string_lossy().into_owned());
-                    }
-                    if !values.is_empty() {
-                        let selected = default_val
-                            .as_deref()
-                            .and_then(|d| values.iter().position(|v| v == d))
-                            .unwrap_or(0);
-                        if let Ok(cstr) = CString::new(values[selected].as_str()) {
-                            st.option_cstrings.insert(key.clone(), cstr);
-                        }
-                        st.options.push(CoreOption {
-                            key,
-                            description: desc,
-                            values,
-                            selected,
-                        });
-                    }
-                    ptr = ptr.add(1);
+            RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 => {
+                if let Some(opts) = ffi::parse_core_options_v2(data) {
+                    st.install_options(opts);
+                    return true;
                 }
+                false
             }
-            st.options_updated = true;
-            true
-        }
-        RETRO_ENVIRONMENT_GET_VARIABLE => {
-            if data.is_null() {
-                return false;
-            }
-            let var = unsafe { &mut *(data as *mut retro_variable) };
-            if var.key.is_null() {
-                return false;
-            }
-            let key = unsafe { CStr::from_ptr(var.key) }.to_string_lossy();
-            if let Some(cstr) = st.option_cstrings.get(key.as_ref()) {
-                var.value = cstr.as_ptr();
-                return true;
-            }
-            var.value = std::ptr::null();
-            false
-        }
-        RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
-            if !data.is_null() {
-                unsafe { *(data as *mut bool) = st.options_updated };
+            RETRO_ENVIRONMENT_GET_VARIABLE => ffi::handle_get_variable(data, |key| {
+                st.option_cstrings.get(key).map(|c| c.as_ptr())
+            }),
+            RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+                let updated = st.options_updated;
                 st.options_updated = false;
-                return true;
+                ffi::write_out(data, updated)
             }
-            false
-        }
-        RETRO_ENVIRONMENT_SET_GEOMETRY => {
-            if !data.is_null() {
-                let g = unsafe { &*(data as *const retro_game_geometry) };
-                if g.base_width > 0 && g.base_height > 0 {
-                    st.base_width = g.base_width;
-                    st.base_height = g.base_height;
+            RETRO_ENVIRONMENT_SET_GEOMETRY => {
+                if let Some(g) = ffi::read_in::<retro_game_geometry>(data) {
+                    if g.base_width > 0 && g.base_height > 0 {
+                        st.base_width = g.base_width;
+                        st.base_height = g.base_height;
+                    }
+                    if g.aspect_ratio > 0.0 {
+                        st.aspect_ratio = g.aspect_ratio;
+                    }
+                    return true;
                 }
-                if g.aspect_ratio > 0.0 {
-                    st.aspect_ratio = g.aspect_ratio;
-                }
-                return true;
+                false
             }
-            false
-        }
-        RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO => {
-            if !data.is_null() {
-                let av = unsafe { &*(data as *const retro_system_av_info) };
-                if av.timing.fps > 1.0 {
-                    st.fps = av.timing.fps;
+            RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO => {
+                if let Some(av) = ffi::read_in::<retro_system_av_info>(data) {
+                    if av.timing.fps > 1.0 {
+                        st.fps = av.timing.fps;
+                    }
+                    if av.timing.sample_rate > 1000.0 {
+                        st.sample_rate = av.timing.sample_rate;
+                    }
+                    if av.geometry.base_width > 0 && av.geometry.base_height > 0 {
+                        st.base_width = av.geometry.base_width;
+                        st.base_height = av.geometry.base_height;
+                    }
+                    if av.geometry.aspect_ratio > 0.0 {
+                        st.aspect_ratio = av.geometry.aspect_ratio;
+                    }
+                    return true;
                 }
-                if av.timing.sample_rate > 1000.0 {
-                    st.sample_rate = av.timing.sample_rate;
-                }
-                if av.geometry.base_width > 0 && av.geometry.base_height > 0 {
-                    st.base_width = av.geometry.base_width;
-                    st.base_height = av.geometry.base_height;
-                }
-                if av.geometry.aspect_ratio > 0.0 {
-                    st.aspect_ratio = av.geometry.aspect_ratio;
-                }
-                return true;
+                false
             }
-            false
+            RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL
+            | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
+            | RETRO_ENVIRONMENT_SET_CONTROLLER_INFO
+            | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY => true,
+            RETRO_ENVIRONMENT_GET_LANGUAGE => ffi::write_out::<c_uint>(data, 0),
+            _ => false,
         }
-        RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL
-        | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
-        | RETRO_ENVIRONMENT_SET_CONTROLLER_INFO
-        | RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY => true,
-        RETRO_ENVIRONMENT_GET_LANGUAGE => {
-            if !data.is_null() {
-                unsafe { *(data as *mut c_uint) = 0 }; // RETRO_LANGUAGE_ENGLISH
-                return true;
-            }
-            false
-        }
-        _ => false,
     }
 }
 
@@ -436,65 +329,15 @@ unsafe extern "C" fn cb_video_refresh(
     height: c_uint,
     pitch: usize,
 ) {
-    if data.is_null() || width == 0 || height == 0 {
-        return;
-    }
-    let Ok(mut st) = cb_state().lock() else {
+    let Some(bytes) = (unsafe { ffi::video_bytes_slice(data, height as usize, pitch) }) else {
         return;
     };
-
-    let w = width as usize;
-    let h = height as usize;
-    st.frame_width = width;
-    st.frame_height = height;
-    st.frame_buf.resize(w * h, 0);
-
-    let src = data as *const u8;
-    match st.pixel_format {
-        RETRO_PIXEL_FORMAT_XRGB8888 => {
-            for y in 0..h {
-                let row_ptr = unsafe { src.add(y * pitch) as *const u32 };
-                let dst_row = &mut st.frame_buf[y * w..(y + 1) * w];
-                for x in 0..w {
-                    dst_row[x] = unsafe { *row_ptr.add(x) } & 0x00FF_FFFF;
-                }
-            }
-        }
-        RETRO_PIXEL_FORMAT_RGB565 => {
-            for y in 0..h {
-                let row_ptr = unsafe { src.add(y * pitch) as *const u16 };
-                let dst_row = &mut st.frame_buf[y * w..(y + 1) * w];
-                for x in 0..w {
-                    let p = unsafe { *row_ptr.add(x) };
-                    let r = ((p >> 11) & 0x1F) as u32;
-                    let g = ((p >> 5) & 0x3F) as u32;
-                    let b = (p & 0x1F) as u32;
-                    let r8 = (r << 3) | (r >> 2);
-                    let g8 = (g << 2) | (g >> 4);
-                    let b8 = (b << 3) | (b >> 2);
-                    dst_row[x] = (r8 << 16) | (g8 << 8) | b8;
-                }
-            }
-        }
-        _ => {
-            // RETRO_PIXEL_FORMAT_0RGB1555
-            for y in 0..h {
-                let row_ptr = unsafe { src.add(y * pitch) as *const u16 };
-                let dst_row = &mut st.frame_buf[y * w..(y + 1) * w];
-                for x in 0..w {
-                    let p = unsafe { *row_ptr.add(x) };
-                    let r = ((p >> 10) & 0x1F) as u32;
-                    let g = ((p >> 5) & 0x1F) as u32;
-                    let b = (p & 0x1F) as u32;
-                    let r8 = (r << 3) | (r >> 2);
-                    let g8 = (g << 3) | (g >> 2);
-                    let b8 = (b << 3) | (b >> 2);
-                    dst_row[x] = (r8 << 16) | (g8 << 8) | b8;
-                }
-            }
-        }
+    if width == 0 {
+        return;
     }
-    st.frame_updated = true;
+    if let Ok(mut st) = cb_state().lock() {
+        st.decode_video_frame(bytes, width as usize, height as usize, pitch);
+    }
 }
 
 unsafe extern "C" fn cb_audio_sample(left: i16, right: i16) {
@@ -505,11 +348,10 @@ unsafe extern "C" fn cb_audio_sample(left: i16, right: i16) {
 }
 
 unsafe extern "C" fn cb_audio_sample_batch(data: *const i16, frames: usize) -> usize {
-    if data.is_null() || frames == 0 {
+    let Some(slice) = (unsafe { ffi::audio_batch_slice(data, frames) }) else {
         return 0;
-    }
+    };
     if let Ok(mut st) = cb_state().lock() {
-        let slice = unsafe { std::slice::from_raw_parts(data, frames * 2) };
         st.audio_buf.extend_from_slice(slice);
     }
     frames
@@ -523,10 +365,7 @@ unsafe extern "C" fn cb_input_state(
     _index: c_uint,
     id: c_uint,
 ) -> i16 {
-    if port != 0 {
-        return 0;
-    }
-    if (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD {
+    if port != 0 || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD {
         return 0;
     }
     let Ok(st) = cb_state().lock() else {
@@ -542,31 +381,10 @@ unsafe extern "C" fn cb_input_state(
     }
 }
 
-#[allow(dead_code)]
+/// Safe high-level Rust interface for a loaded libretro core.
+/// All direct C ABI calls are encapsulated inside `RawCoreApi`.
 pub struct LibretroCore {
-    _lib: Library,
-    retro_init: unsafe extern "C" fn(),
-    retro_deinit: unsafe extern "C" fn(),
-    retro_get_system_info: unsafe extern "C" fn(*mut retro_system_info),
-    retro_get_system_av_info: unsafe extern "C" fn(*mut retro_system_av_info),
-    retro_set_environment: unsafe extern "C" fn(retro_environment_t),
-    retro_set_video_refresh: unsafe extern "C" fn(retro_video_refresh_t),
-    retro_set_audio_sample: unsafe extern "C" fn(retro_audio_sample_t),
-    retro_set_audio_sample_batch: unsafe extern "C" fn(retro_audio_sample_batch_t),
-    retro_set_input_poll: unsafe extern "C" fn(retro_input_poll_t),
-    retro_set_input_state: unsafe extern "C" fn(retro_input_state_t),
-    retro_reset: unsafe extern "C" fn(),
-    retro_run: unsafe extern "C" fn(),
-    retro_serialize_size: unsafe extern "C" fn() -> usize,
-    retro_serialize: unsafe extern "C" fn(*mut c_void, usize) -> bool,
-    retro_unserialize: unsafe extern "C" fn(*const c_void, usize) -> bool,
-    retro_cheat_reset: Option<unsafe extern "C" fn()>,
-    retro_cheat_set: Option<unsafe extern "C" fn(c_uint, bool, *const c_char)>,
-    retro_load_game: unsafe extern "C" fn(*const retro_game_info) -> bool,
-    retro_unload_game: unsafe extern "C" fn(),
-    retro_get_memory_data: unsafe extern "C" fn(c_uint) -> *mut c_void,
-    retro_get_memory_size: unsafe extern "C" fn(c_uint) -> usize,
-
+    api: RawCoreApi,
     pub info: CoreInfo,
     pub game_loaded: bool,
     pub game_path: Option<PathBuf>,
@@ -582,255 +400,71 @@ impl LibretroCore {
         save_dir: &Path,
         auto_save_sram: bool,
     ) -> Result<Self, String> {
-        let lib = unsafe { Library::new(core_path) }
-            .map_err(|e| format!("FAILED TO LOAD CORE: {}", e))?;
+        let mut api = RawCoreApi::open(core_path)?;
 
-        unsafe {
-            let api_ver: Symbol<unsafe extern "C" fn() -> c_uint> = lib
-                .get(b"retro_api_version\0")
-                .map_err(|e| format!("MISSING retro_api_version: {}", e))?;
-            let v = api_ver();
-            if v != RETRO_API_VERSION {
-                return Err(format!("UNSUPPORTED LIBRETRO API VERSION {}", v));
-            }
-
-            macro_rules! load_sym {
-                ($name:literal, $ty:ty) => {{
-                    let s: Symbol<$ty> = lib
-                        .get($name)
-                        .map_err(|e| format!("MISSING SYMBOL: {}", e))?;
-                    *s
-                }};
-            }
-
-            let retro_init = load_sym!(b"retro_init\0", unsafe extern "C" fn());
-            let retro_deinit = load_sym!(b"retro_deinit\0", unsafe extern "C" fn());
-            let retro_get_system_info =
-                load_sym!(b"retro_get_system_info\0", unsafe extern "C" fn(*mut retro_system_info));
-            let retro_get_system_av_info = load_sym!(
-                b"retro_get_system_av_info\0",
-                unsafe extern "C" fn(*mut retro_system_av_info)
-            );
-            let retro_set_environment = load_sym!(
-                b"retro_set_environment\0",
-                unsafe extern "C" fn(retro_environment_t)
-            );
-            let retro_set_video_refresh = load_sym!(
-                b"retro_set_video_refresh\0",
-                unsafe extern "C" fn(retro_video_refresh_t)
-            );
-            let retro_set_audio_sample = load_sym!(
-                b"retro_set_audio_sample\0",
-                unsafe extern "C" fn(retro_audio_sample_t)
-            );
-            let retro_set_audio_sample_batch = load_sym!(
-                b"retro_set_audio_sample_batch\0",
-                unsafe extern "C" fn(retro_audio_sample_batch_t)
-            );
-            let retro_set_input_poll = load_sym!(
-                b"retro_set_input_poll\0",
-                unsafe extern "C" fn(retro_input_poll_t)
-            );
-            let retro_set_input_state = load_sym!(
-                b"retro_set_input_state\0",
-                unsafe extern "C" fn(retro_input_state_t)
-            );
-            let retro_reset = load_sym!(b"retro_reset\0", unsafe extern "C" fn());
-            let retro_run = load_sym!(b"retro_run\0", unsafe extern "C" fn());
-            let retro_serialize_size =
-                load_sym!(b"retro_serialize_size\0", unsafe extern "C" fn() -> usize);
-            let retro_serialize = load_sym!(
-                b"retro_serialize\0",
-                unsafe extern "C" fn(*mut c_void, usize) -> bool
-            );
-            let retro_unserialize = load_sym!(
-                b"retro_unserialize\0",
-                unsafe extern "C" fn(*const c_void, usize) -> bool
-            );
-            let retro_cheat_reset = lib
-                .get::<unsafe extern "C" fn()>(b"retro_cheat_reset\0")
-                .ok()
-                .map(|s| *s);
-            let retro_cheat_set = lib
-                .get::<unsafe extern "C" fn(c_uint, bool, *const c_char)>(b"retro_cheat_set\0")
-                .ok()
-                .map(|s| *s);
-            let retro_load_game = load_sym!(
-                b"retro_load_game\0",
-                unsafe extern "C" fn(*const retro_game_info) -> bool
-            );
-            let retro_unload_game = load_sym!(b"retro_unload_game\0", unsafe extern "C" fn());
-            let retro_get_memory_data = load_sym!(
-                b"retro_get_memory_data\0",
-                unsafe extern "C" fn(c_uint) -> *mut c_void
-            );
-            let retro_get_memory_size = load_sym!(
-                b"retro_get_memory_size\0",
-                unsafe extern "C" fn(c_uint) -> usize
-            );
-
-            // Reset callback state
-            {
-                let mut st = cb_state().lock().unwrap();
-                *st = CallbackState::default();
-                st.system_dir = CString::new(system_dir.to_string_lossy().as_ref())
-                    .unwrap_or_else(|_| CString::new(".").unwrap());
-                st.save_dir = CString::new(save_dir.to_string_lossy().as_ref())
-                    .unwrap_or_else(|_| CString::new(".").unwrap());
-                st.core_path = CString::new(core_path.to_string_lossy().as_ref())
-                    .unwrap_or_else(|_| CString::new("").unwrap());
-            }
-
-            let mut sys_info = retro_system_info {
-                library_name: std::ptr::null(),
-                library_version: std::ptr::null(),
-                valid_extensions: std::ptr::null(),
-                need_fullpath: false,
-                block_extract: false,
-            };
-            retro_get_system_info(&mut sys_info);
-
-            let name = if !sys_info.library_name.is_null() {
-                CStr::from_ptr(sys_info.library_name)
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                core_path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let version = if !sys_info.library_version.is_null() {
-                CStr::from_ptr(sys_info.library_version)
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                "1.0".into()
-            };
-            let valid_extensions: Vec<String> = if !sys_info.valid_extensions.is_null() {
-                CStr::from_ptr(sys_info.valid_extensions)
-                    .to_string_lossy()
-                    .split('|')
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-            retro_set_environment(cb_environment);
-            retro_set_video_refresh(cb_video_refresh);
-            retro_set_audio_sample(cb_audio_sample);
-            retro_set_audio_sample_batch(cb_audio_sample_batch);
-            retro_set_input_poll(cb_input_poll);
-            retro_set_input_state(cb_input_state);
-            retro_init();
-
-            let info = CoreInfo {
-                path: core_path.to_path_buf(),
-                name,
-                version,
-                valid_extensions,
-                need_fullpath: sys_info.need_fullpath,
-                fps: 60.0,
-                sample_rate: 44100.0,
-                base_width: 256,
-                base_height: 224,
-                aspect_ratio: 4.0 / 3.0,
-            };
-
-            Ok(Self {
-                _lib: lib,
-                retro_init,
-                retro_deinit,
-                retro_get_system_info,
-                retro_get_system_av_info,
-                retro_set_environment,
-                retro_set_video_refresh,
-                retro_set_audio_sample,
-                retro_set_audio_sample_batch,
-                retro_set_input_poll,
-                retro_set_input_state,
-                retro_reset,
-                retro_run,
-                retro_serialize_size,
-                retro_serialize,
-                retro_unserialize,
-                retro_cheat_reset,
-                retro_cheat_set,
-                retro_load_game,
-                retro_unload_game,
-                retro_get_memory_data,
-                retro_get_memory_size,
-                info,
-                game_loaded: false,
-                game_path: None,
-                cheats: Vec::new(),
-                save_dir: save_dir.to_path_buf(),
-                auto_save_sram,
-            })
+        // Reset shared callback state
+        if let Ok(mut st) = cb_state().lock() {
+            *st = CallbackState::default();
+            st.system_dir = CString::new(system_dir.to_string_lossy().as_ref())
+                .unwrap_or_else(|_| CString::new(".").unwrap());
+            st.save_dir = CString::new(save_dir.to_string_lossy().as_ref())
+                .unwrap_or_else(|_| CString::new(".").unwrap());
+            st.core_path = CString::new(core_path.to_string_lossy().as_ref())
+                .unwrap_or_else(|_| CString::new("").unwrap());
         }
+
+        let fallback_name = core_path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let sys_info = api.system_info(&fallback_name);
+
+        api.set_callbacks_and_init(
+            cb_environment,
+            cb_video_refresh,
+            cb_audio_sample,
+            cb_audio_sample_batch,
+            cb_input_poll,
+            cb_input_state,
+        );
+
+        let info = CoreInfo {
+            path: core_path.to_path_buf(),
+            name: sys_info.name,
+            version: sys_info.version,
+            valid_extensions: sys_info.valid_extensions,
+            need_fullpath: sys_info.need_fullpath,
+            fps: 60.0,
+            sample_rate: 44100.0,
+            base_width: 256,
+            base_height: 224,
+            aspect_ratio: 4.0 / 3.0,
+        };
+
+        Ok(Self {
+            api,
+            info,
+            game_loaded: false,
+            game_path: None,
+            cheats: Vec::new(),
+            save_dir: save_dir.to_path_buf(),
+            auto_save_sram,
+        })
     }
 
-    pub fn load_game(&mut self, rom_path: &Path) -> Result<(), String> {
-        if self.game_loaded {
-            self.unload_game();
-        }
-        let path_cstr = CString::new(rom_path.to_string_lossy().as_ref())
-            .map_err(|_| "INVALID ROM PATH".to_string())?;
-
-        let rom_bytes = if self.info.need_fullpath {
-            Vec::new()
-        } else {
-            fs::read(rom_path).map_err(|e| format!("READ ROM FAILED: {}", e))?
-        };
-
-        let game_info = retro_game_info {
-            path: path_cstr.as_ptr(),
-            data: if self.info.need_fullpath {
-                std::ptr::null()
-            } else {
-                rom_bytes.as_ptr() as *const c_void
-            },
-            size: rom_bytes.len(),
-            meta: std::ptr::null(),
-        };
-
-        let ok = unsafe { (self.retro_load_game)(&game_info) };
-        if !ok {
-            return Err("CORE REJECTED ROM FILE".into());
-        }
-
-        let mut av_info = retro_system_av_info {
-            geometry: retro_game_geometry {
-                base_width: 256,
-                base_height: 224,
-                max_width: 512,
-                max_height: 448,
-                aspect_ratio: 4.0 / 3.0,
-            },
-            timing: retro_system_timing {
-                fps: 60.0,
-                sample_rate: 44100.0,
-            },
-        };
-        unsafe { (self.retro_get_system_av_info)(&mut av_info) };
-
-        self.info.fps = if av_info.timing.fps > 1.0 {
-            av_info.timing.fps
-        } else {
-            60.0
-        };
-        self.info.sample_rate = if av_info.timing.sample_rate > 1000.0 {
-            av_info.timing.sample_rate
+    fn apply_av_info(&mut self) {
+        let av = self.api.system_av_info();
+        self.info.fps = if av.timing.fps > 1.0 { av.timing.fps } else { 60.0 };
+        self.info.sample_rate = if av.timing.sample_rate > 1000.0 {
+            av.timing.sample_rate
         } else {
             44100.0
         };
-        self.info.base_width = av_info.geometry.base_width.max(1);
-        self.info.base_height = av_info.geometry.base_height.max(1);
-        self.info.aspect_ratio = if av_info.geometry.aspect_ratio > 0.0 {
-            av_info.geometry.aspect_ratio
+        self.info.base_width = av.geometry.base_width.max(1);
+        self.info.base_height = av.geometry.base_height.max(1);
+        self.info.aspect_ratio = if av.geometry.aspect_ratio > 0.0 {
+            av.geometry.aspect_ratio
         } else {
             self.info.base_width as f32 / self.info.base_height as f32
         };
@@ -843,7 +477,26 @@ impl LibretroCore {
             st.aspect_ratio = self.info.aspect_ratio;
             st.shutdown_requested = false;
         }
+    }
 
+    pub fn load_game(&mut self, rom_path: &Path) -> Result<(), String> {
+        if self.game_loaded {
+            self.unload_game();
+        }
+        let path_cstr = CString::new(rom_path.to_string_lossy().as_ref())
+            .map_err(|_| "INVALID ROM PATH".to_string())?;
+
+        let rom_bytes = if self.info.need_fullpath {
+            None
+        } else {
+            Some(fs::read(rom_path).map_err(|e| format!("READ ROM FAILED: {}", e))?)
+        };
+
+        if !self.api.load_game(&path_cstr, rom_bytes.as_deref()) {
+            return Err("CORE REJECTED ROM FILE".into());
+        }
+
+        self.apply_av_info();
         self.game_loaded = true;
         self.game_path = Some(rom_path.to_path_buf());
         self.cheats.clear();
@@ -858,58 +511,14 @@ impl LibretroCore {
             .unwrap_or(false)
     }
 
-    /// Start a contentless core (e.g. 2048, Mr.Boom, Gong) by passing NULL to `retro_load_game`.
     pub fn load_no_game(&mut self) -> Result<(), String> {
         if self.game_loaded {
             self.unload_game();
         }
-        let ok = unsafe { (self.retro_load_game)(std::ptr::null()) };
-        if !ok {
+        if !self.api.load_no_game() {
             return Err("CORE REJECTED CONTENTLESS START".into());
         }
-
-        let mut av_info = retro_system_av_info {
-            geometry: retro_game_geometry {
-                base_width: 256,
-                base_height: 224,
-                max_width: 512,
-                max_height: 448,
-                aspect_ratio: 4.0 / 3.0,
-            },
-            timing: retro_system_timing {
-                fps: 60.0,
-                sample_rate: 44100.0,
-            },
-        };
-        unsafe { (self.retro_get_system_av_info)(&mut av_info) };
-
-        self.info.fps = if av_info.timing.fps > 1.0 {
-            av_info.timing.fps
-        } else {
-            60.0
-        };
-        self.info.sample_rate = if av_info.timing.sample_rate > 1000.0 {
-            av_info.timing.sample_rate
-        } else {
-            44100.0
-        };
-        self.info.base_width = av_info.geometry.base_width.max(1);
-        self.info.base_height = av_info.geometry.base_height.max(1);
-        self.info.aspect_ratio = if av_info.geometry.aspect_ratio > 0.0 {
-            av_info.geometry.aspect_ratio
-        } else {
-            self.info.base_width as f32 / self.info.base_height as f32
-        };
-
-        if let Ok(mut st) = cb_state().lock() {
-            st.fps = self.info.fps;
-            st.sample_rate = self.info.sample_rate;
-            st.base_width = self.info.base_width;
-            st.base_height = self.info.base_height;
-            st.aspect_ratio = self.info.aspect_ratio;
-            st.shutdown_requested = false;
-        }
-
+        self.apply_av_info();
         self.game_loaded = true;
         self.game_path = None;
         self.cheats.clear();
@@ -921,7 +530,7 @@ impl LibretroCore {
             if self.auto_save_sram {
                 self.save_sram();
             }
-            unsafe { (self.retro_unload_game)() };
+            self.api.unload_game();
             self.game_loaded = false;
             self.game_path = None;
         }
@@ -929,7 +538,7 @@ impl LibretroCore {
 
     pub fn reset(&mut self) {
         if self.game_loaded {
-            unsafe { (self.retro_reset)() };
+            self.api.reset();
         }
     }
 
@@ -943,7 +552,7 @@ impl LibretroCore {
             st.audio_buf.clear();
             st.frame_updated = false;
         }
-        unsafe { (self.retro_run)() };
+        self.api.run();
 
         if let Ok(mut st) = cb_state().lock() {
             self.info.fps = st.fps;
@@ -1034,14 +643,10 @@ impl LibretroCore {
         let Some(path) = self.sram_path() else {
             return;
         };
-        let size = unsafe { (self.retro_get_memory_size)(RETRO_MEMORY_SAVE_RAM) };
-        let ptr = unsafe { (self.retro_get_memory_data)(RETRO_MEMORY_SAVE_RAM) };
-        if size == 0 || ptr.is_null() {
-            return;
+        if let Some(bytes) = self.api.read_sram() {
+            let _ = fs::create_dir_all(&self.save_dir);
+            let _ = fs::write(path, bytes);
         }
-        let _ = fs::create_dir_all(&self.save_dir);
-        let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, size) };
-        let _ = fs::write(path, bytes);
     }
 
     pub fn load_sram(&self) {
@@ -1051,17 +656,8 @@ impl LibretroCore {
         let Some(path) = self.sram_path() else {
             return;
         };
-        let Ok(bytes) = fs::read(path) else {
-            return;
-        };
-        let size = unsafe { (self.retro_get_memory_size)(RETRO_MEMORY_SAVE_RAM) };
-        let ptr = unsafe { (self.retro_get_memory_data)(RETRO_MEMORY_SAVE_RAM) };
-        if size == 0 || ptr.is_null() {
-            return;
-        }
-        let copy_len = size.min(bytes.len());
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, copy_len);
+        if let Ok(bytes) = fs::read(path) {
+            self.api.write_sram(&bytes);
         }
     }
 
@@ -1070,15 +666,7 @@ impl LibretroCore {
             return Err("NO GAME LOADED".into());
         }
         let path = self.state_path(slot).ok_or("NO SAVE PATH")?;
-        let size = unsafe { (self.retro_serialize_size)() };
-        if size == 0 {
-            return Err("CORE DOES NOT SUPPORT STATES".into());
-        }
-        let mut buf = vec![0u8; size];
-        let ok = unsafe { (self.retro_serialize)(buf.as_mut_ptr() as *mut c_void, size) };
-        if !ok {
-            return Err("SERIALIZE FAILED".into());
-        }
+        let buf = self.api.serialize()?;
         let _ = fs::create_dir_all(&self.save_dir);
         fs::write(path, &buf).map_err(|e| format!("WRITE FAILED: {}", e))?;
         Ok(())
@@ -1090,8 +678,7 @@ impl LibretroCore {
         }
         let path = self.state_path(slot).ok_or("NO SAVE PATH")?;
         let buf = fs::read(path).map_err(|_| format!("STATE {} NOT FOUND", slot))?;
-        let ok = unsafe { (self.retro_unserialize)(buf.as_ptr() as *const c_void, buf.len()) };
-        if !ok {
+        if !self.api.unserialize(&buf) {
             return Err("UNSERIALIZE FAILED".into());
         }
         Ok(())
@@ -1101,14 +688,10 @@ impl LibretroCore {
         if !self.game_loaded {
             return;
         }
-        if let Some(reset_fn) = self.retro_cheat_reset {
-            unsafe { reset_fn() };
-        }
-        if let Some(set_fn) = self.retro_cheat_set {
-            for (idx, cheat) in self.cheats.iter().enumerate() {
-                if let Ok(c_code) = CString::new(cheat.code.as_str()) {
-                    unsafe { set_fn(idx as c_uint, cheat.enabled, c_code.as_ptr()) };
-                }
+        self.api.cheat_reset();
+        for (idx, cheat) in self.cheats.iter().enumerate() {
+            if let Ok(c_code) = CString::new(cheat.code.as_str()) {
+                self.api.cheat_set(idx as u32, cheat.enabled, &c_code);
             }
         }
     }
@@ -1140,6 +723,5 @@ impl LibretroCore {
 impl Drop for LibretroCore {
     fn drop(&mut self) {
         self.unload_game();
-        unsafe { (self.retro_deinit)() };
     }
 }
