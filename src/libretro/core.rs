@@ -846,6 +846,71 @@ impl LibretroCore {
         Ok(())
     }
 
+    pub fn supports_no_game(&self) -> bool {
+        cb_state()
+            .lock()
+            .map(|st| st.support_no_game)
+            .unwrap_or(false)
+    }
+
+    /// Start a contentless core (e.g. 2048, Mr.Boom, Gong) by passing NULL to `retro_load_game`.
+    pub fn load_no_game(&mut self) -> Result<(), String> {
+        if self.game_loaded {
+            self.unload_game();
+        }
+        let ok = unsafe { (self.retro_load_game)(std::ptr::null()) };
+        if !ok {
+            return Err("CORE REJECTED CONTENTLESS START".into());
+        }
+
+        let mut av_info = retro_system_av_info {
+            geometry: retro_game_geometry {
+                base_width: 256,
+                base_height: 224,
+                max_width: 512,
+                max_height: 448,
+                aspect_ratio: 4.0 / 3.0,
+            },
+            timing: retro_system_timing {
+                fps: 60.0,
+                sample_rate: 44100.0,
+            },
+        };
+        unsafe { (self.retro_get_system_av_info)(&mut av_info) };
+
+        self.info.fps = if av_info.timing.fps > 1.0 {
+            av_info.timing.fps
+        } else {
+            60.0
+        };
+        self.info.sample_rate = if av_info.timing.sample_rate > 1000.0 {
+            av_info.timing.sample_rate
+        } else {
+            44100.0
+        };
+        self.info.base_width = av_info.geometry.base_width.max(1);
+        self.info.base_height = av_info.geometry.base_height.max(1);
+        self.info.aspect_ratio = if av_info.geometry.aspect_ratio > 0.0 {
+            av_info.geometry.aspect_ratio
+        } else {
+            self.info.base_width as f32 / self.info.base_height as f32
+        };
+
+        if let Ok(mut st) = cb_state().lock() {
+            st.fps = self.info.fps;
+            st.sample_rate = self.info.sample_rate;
+            st.base_width = self.info.base_width;
+            st.base_height = self.info.base_height;
+            st.aspect_ratio = self.info.aspect_ratio;
+            st.shutdown_requested = false;
+        }
+
+        self.game_loaded = true;
+        self.game_path = None;
+        self.cheats.clear();
+        Ok(())
+    }
+
     pub fn unload_game(&mut self) {
         if self.game_loaded {
             if self.auto_save_sram {

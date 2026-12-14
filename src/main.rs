@@ -183,10 +183,22 @@ impl App {
         self.core = None;
 
         match LibretroCore::load(&resolved, &sys_dir, &save_dir, self.cfg.speed.auto_save_sram) {
-            Ok(cr) => {
+            Ok(mut cr) => {
                 let name = cr.info.name.to_uppercase();
                 self.cfg.paths.last_core = resolved.to_string_lossy().into_owned();
                 self.cfg.save();
+                let no_game = cr.supports_no_game();
+                if no_game && self.cli.rom_path.is_none() {
+                    if cr.load_no_game().is_ok() {
+                        self.audio.set_input_sample_rate(cr.info.sample_rate);
+                        self.gui.visible = false;
+                        self.gui.open_menu = None;
+                        self.sync_cursor_visibility();
+                        self.core = Some(cr);
+                        self.show_osd(format!("STARTED: {}", name));
+                        return;
+                    }
+                }
                 self.core = Some(cr);
                 self.show_osd(format!("CORE LOADED: {}", name));
             }
@@ -285,7 +297,27 @@ impl App {
         for act in actions {
             match act {
                 GuiAction::ResumeGame => {
-                    if self.core.as_ref().is_some_and(|c| c.game_loaded) {
+                    let started = if let Some(cr) = self.core.as_mut() {
+                        if cr.game_loaded {
+                            true
+                        } else if cr.supports_no_game() {
+                            match cr.load_no_game() {
+                                Ok(()) => {
+                                    self.audio.set_input_sample_rate(cr.info.sample_rate);
+                                    true
+                                }
+                                Err(e) => {
+                                    self.show_osd(e);
+                                    false
+                                }
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if started {
                         self.gui.visible = false;
                         self.gui.open_menu = None;
                         self.sync_cursor_visibility();
