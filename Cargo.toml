@@ -8,7 +8,6 @@ description = "A retro 16-bit styled frontend for libretro cores written in Rust
 winit = "0.30"
 softbuffer = "0.4"
 libloading = "0.8"
-cpal = "0.15"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 libc = "0.2"
