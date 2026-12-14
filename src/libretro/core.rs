@@ -1,4 +1,5 @@
 use super::ffi::{self, DiskControlApi, RawCoreApi, RawCoreOption};
+use super::hw_render::{self, HwRenderContext};
 use super::sys::*;
 use crate::config::default_data_dir;
 use crate::input::CoreInputSnapshot;
@@ -50,6 +51,7 @@ struct CallbackState {
     input: CoreInputSnapshot,
     keyboard_cb: Option<retro_keyboard_event_t>,
     disk_control: DiskControlApi,
+    hw_render: Option<HwRenderContext>,
     fast_forwarding: bool,
     system_dir: CString,
     save_dir: CString,
@@ -81,6 +83,7 @@ impl Default for CallbackState {
             input: CoreInputSnapshot::default(),
             keyboard_cb: None,
             disk_control: DiskControlApi::default(),
+            hw_render: None,
             fast_forwarding: false,
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
@@ -274,8 +277,16 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 ffi::write_out::<*const c_char>(data, st.core_path.as_ptr())
             }
             RETRO_ENVIRONMENT_SET_HW_RENDER => {
-                st.osd_messages
-                    .push("CORE REQUIRES OPENGL HW RENDER".into());
+                if !data.is_null() {
+                    let cb = &mut *(data as *mut retro_hw_render_callback);
+                    if let Some(ctx) = HwRenderContext::create(cb) {
+                        cb.get_current_framebuffer = Some(hw_render::cb_get_current_framebuffer);
+                        cb.get_proc_address = Some(hw_render::cb_get_proc_address);
+                        st.hw_render = Some(ctx);
+                        return true;
+                    }
+                }
+                st.osd_messages.push("OPENGL HW CONTEXT FAILED".into());
                 false
             }
             RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
@@ -414,12 +425,26 @@ unsafe extern "C" fn cb_video_refresh(
     height: c_uint,
     pitch: usize,
 ) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    // Hardware-rendered frame sentinel (`RETRO_HW_FRAME_BUFFER_VALID` = -1)
+    if data as usize == usize::MAX {
+        if let Ok(mut st) = cb_state().lock() {
+            let mut fb = std::mem::take(&mut st.frame_buf);
+            if let Some(hw) = st.hw_render.as_mut() {
+                hw.read_pixels_into(width as usize, height as usize, &mut fb);
+                st.frame_width = width;
+                st.frame_height = height;
+                st.frame_updated = true;
+            }
+            st.frame_buf = fb;
+        }
+        return;
+    }
     let Some(bytes) = (unsafe { ffi::video_bytes_slice(data, height as usize, pitch) }) else {
         return;
     };
-    if width == 0 {
-        return;
-    }
     if let Ok(mut st) = cb_state().lock() {
         st.decode_video_frame(bytes, width as usize, height as usize, pitch);
     }
@@ -644,13 +669,30 @@ impl LibretroCore {
             self.info.base_width as f32 / self.info.base_height as f32
         };
 
-        if let Ok(mut st) = cb_state().lock() {
+        let reset_cb = if let Ok(mut st) = cb_state().lock() {
             st.fps = self.info.fps;
             st.sample_rate = self.info.sample_rate;
             st.base_width = self.info.base_width;
             st.base_height = self.info.base_height;
             st.aspect_ratio = self.info.aspect_ratio;
             st.shutdown_requested = false;
+            if let Some(hw) = st.hw_render.as_mut() {
+                hw.resize_fbo(
+                    av.geometry.max_width.max(self.info.base_width),
+                    av.geometry.max_height.max(self.info.base_height),
+                );
+                hw.make_current();
+                hw.context_reset_fn()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        // Invoke context_reset AFTER releasing `cb_state` lock so core may call `cb_environment` safely
+        if let Some(f) = reset_cb {
+            // SAFETY: Registered by the active HW-rendered core; EGL context is current.
+            unsafe { f() };
         }
     }
 
@@ -777,6 +819,23 @@ impl LibretroCore {
             if self.auto_save_sram {
                 self.save_sram();
             }
+            let destroy_cb = if let Ok(mut st) = cb_state().lock() {
+                if let Some(hw) = st.hw_render.as_mut() {
+                    hw.make_current();
+                    hw.take_context_destroy_fn()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(f) = destroy_cb {
+                // SAFETY: Invoked before tearing down EGL context and unloading core.
+                unsafe { f() };
+            }
+            if let Ok(mut st) = cb_state().lock() {
+                st.hw_render = None;
+            }
             self.api.unload_game();
             self.game_loaded = false;
             self.game_path = None;
@@ -811,6 +870,9 @@ impl LibretroCore {
             st.fast_forwarding = fast_forward;
             st.audio_buf.clear();
             st.frame_updated = false;
+            if let Some(hw) = st.hw_render.as_ref() {
+                hw.make_current();
+            }
         }
         self.api.run();
 
