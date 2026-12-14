@@ -1066,7 +1066,7 @@ impl GuiState {
             }
         }
 
-        let file_max_chars = ((files_w - 14) / 6).max(4) as usize;
+        let file_max_chars = ((files_w - 18) / 6).max(4) as usize;
         if self.browser_files.is_empty() {
             c.draw_text_flat(x + 11, list_y + 6, "(NO FILES)", c.pal.text_dim);
         } else {
@@ -1078,14 +1078,14 @@ impl GuiState {
                 let ry = list_y + 2 + (row as i32) * row_h;
                 let selected = idx == self.browser_file_sel;
                 if selected {
-                    c.fill_rect(x + 8, ry, files_w - 10, row_h, c.pal.list_sel);
+                    c.fill_rect(x + 8, ry, files_w - 14, row_h, c.pal.list_sel);
                 }
                 let col = if selected { c.pal.text_accent } else { c.pal.text };
                 c.draw_text_clipped_flat(x + 10, ry + 1, file_max_chars, &self.browser_files[idx], col);
 
                 if interactive
                     && self.mouse_clicked
-                    && point_in(self.mouse_x, self.mouse_y, x + 8, ry, files_w - 10, row_h)
+                    && point_in(self.mouse_x, self.mouse_y, x + 8, ry, files_w - 14, row_h)
                 {
                     let was_same = self.browser_file_sel == idx;
                     self.browser_file_sel = idx;
@@ -1096,16 +1096,23 @@ impl GuiState {
                 }
             }
         }
-        c.draw_scrollbar(
-            x + 6 + files_w - 7,
+        if let Some(ns) = c.draw_scrollbar(
+            x + 6 + files_w - Canvas::SCROLLBAR_W - 1,
             list_y + 1,
             list_h - 2,
             self.browser_file_scroll,
             visible_rows,
             self.browser_files.len(),
-        );
+            self.mouse_x,
+            self.mouse_y,
+            self.mouse_clicked,
+            self.mouse_down,
+            interactive,
+        ) {
+            self.browser_file_scroll = ns;
+        }
 
-        let dir_max_chars = ((dirs_w - 14) / 6).max(4) as usize;
+        let dir_max_chars = ((dirs_w - 18) / 6).max(4) as usize;
         for row in 0..visible_rows {
             let idx = self.browser_dir_scroll + row;
             if idx >= self.browser_dirs.len() {
@@ -1113,9 +1120,9 @@ impl GuiState {
             }
             let ry = list_y + 2 + (row as i32) * row_h;
             let hov = interactive
-                && point_in(self.mouse_x, self.mouse_y, dirs_x + 2, ry, dirs_w - 10, row_h);
+                && point_in(self.mouse_x, self.mouse_y, dirs_x + 2, ry, dirs_w - 14, row_h);
             if hov {
-                c.fill_rect(dirs_x + 2, ry, dirs_w - 10, row_h, c.pal.list_sel);
+                c.fill_rect(dirs_x + 2, ry, dirs_w - 14, row_h, c.pal.list_sel);
             }
             let label = format!("[{}]", self.browser_dirs[idx]);
             c.draw_text_clipped_flat(
@@ -1139,14 +1146,21 @@ impl GuiState {
                 return;
             }
         }
-        c.draw_scrollbar(
-            dirs_x + dirs_w - 7,
+        if let Some(ns) = c.draw_scrollbar(
+            dirs_x + dirs_w - Canvas::SCROLLBAR_W - 1,
             list_y + 1,
             list_h - 2,
             self.browser_dir_scroll,
             visible_rows,
             self.browser_dirs.len(),
-        );
+            self.mouse_x,
+            self.mouse_y,
+            self.mouse_clicked,
+            self.mouse_down,
+            interactive,
+        ) {
+            self.browser_dir_scroll = ns;
+        }
 
         let btn_y = y + h - 18;
         let load_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 46, 12);
@@ -1248,7 +1262,7 @@ impl GuiState {
                 (self.dl_scroll as i32 - self.scroll_delta).clamp(0, max_s as i32) as usize;
         }
 
-        let max_name_chars = ((w - 52) / 6).max(8) as usize;
+        let max_name_chars = ((w - 58) / 6).max(8) as usize;
         if filtered.is_empty() {
             let msg = match downloader.status() {
                 DownloadStatus::FetchingIndex => "FETCHING CORES FROM BUILDBOT...",
@@ -1266,16 +1280,16 @@ impl GuiState {
                 let ry = list_y + 2 + (row as i32) * row_h;
                 let selected = idx == self.dl_selected;
                 if selected {
-                    c.fill_rect(x + 8, ry, w - 22, row_h, c.pal.list_sel);
+                    c.fill_rect(x + 8, ry, w - 26, row_h, c.pal.list_sel);
                 }
                 let col = if selected { c.pal.text_accent } else { c.pal.text };
                 c.draw_text_clipped_flat(x + 10, ry + 1, max_name_chars, &cr.display_name, col);
                 if cr.installed {
-                    c.draw_text_flat(x + w - 38, ry + 1, "[OK]", c.pal.text_green);
+                    c.draw_text_flat(x + w - 42, ry + 1, "[OK]", c.pal.text_green);
                 }
                 if interactive
                     && self.mouse_clicked
-                    && point_in(self.mouse_x, self.mouse_y, x + 8, ry, w - 22, row_h)
+                    && point_in(self.mouse_x, self.mouse_y, x + 8, ry, w - 26, row_h)
                 {
                     let was_same = self.dl_selected == idx;
                     self.dl_selected = idx;
@@ -1285,14 +1299,21 @@ impl GuiState {
                 }
             }
         }
-        c.draw_scrollbar(
-            x + w - 13,
+        if let Some(ns) = c.draw_scrollbar(
+            x + w - 6 - Canvas::SCROLLBAR_W - 1,
             list_y + 1,
             list_h - 2,
             self.dl_scroll,
             visible_rows,
             filtered.len(),
-        );
+            self.mouse_x,
+            self.mouse_y,
+            self.mouse_clicked,
+            self.mouse_down,
+            interactive,
+        ) {
+            self.dl_scroll = ns;
+        }
 
         let st_y = list_y + list_h + 4;
         let max_st_chars = ((w - 14) / 6).max(12) as usize;
@@ -2034,7 +2055,7 @@ impl GuiState {
                 .clamp(0, max_s as i32) as usize;
         }
 
-        let desc_chars = ((w - 96) / 6).max(8) as usize;
+        let desc_chars = ((w - 102) / 6).max(8) as usize;
         for row in 0..visible_rows {
             let idx = self.core_opt_scroll + row;
             if idx >= opts.len() {
@@ -2042,26 +2063,33 @@ impl GuiState {
             }
             let opt = &opts[idx];
             let ry = list_y + 2 + (row as i32) * row_h;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, ry, w - 22, row_h);
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, ry, w - 26, row_h);
             if hov {
-                c.fill_rect(x + 8, ry, w - 22, row_h, c.pal.list_sel);
+                c.fill_rect(x + 8, ry, w - 26, row_h, c.pal.list_sel);
             }
             c.draw_text_clipped_flat(x + 10, ry + 2, desc_chars, &opt.description, c.pal.text);
             let val = opt.values.get(opt.selected).map(|s| s.as_str()).unwrap_or("");
-            c.draw_text_clipped_flat(x + w - 82, ry + 2, 11, val, c.pal.text_accent);
+            c.draw_text_clipped_flat(x + w - 86, ry + 2, 11, val, c.pal.text_accent);
 
             if hov && self.mouse_clicked {
                 cr.cycle_option(idx, 1);
             }
         }
-        c.draw_scrollbar(
-            x + w - 13,
+        if let Some(ns) = c.draw_scrollbar(
+            x + w - 6 - Canvas::SCROLLBAR_W - 1,
             list_y + 1,
             list_h - 2,
             self.core_opt_scroll,
             visible_rows,
             opts.len(),
-        );
+            self.mouse_x,
+            self.mouse_y,
+            self.mouse_clicked,
+            self.mouse_down,
+            interactive,
+        ) {
+            self.core_opt_scroll = ns;
+        }
 
         let btn_y = y + h - 17;
         let up_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 16, 11);

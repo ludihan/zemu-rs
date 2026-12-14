@@ -381,6 +381,11 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    pub const SCROLLBAR_W: i32 = 10;
+
+    /// Draw a 10px-wide classic scrollbar with clickable ▲/▼ buttons and draggable thumb.
+    /// Returns `Some(new_scroll)` if the user interacted with it.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_scrollbar(
         &mut self,
         x: i32,
@@ -389,39 +394,96 @@ impl<'a> Canvas<'a> {
         scroll: usize,
         visible: usize,
         total: usize,
-    ) {
-        // Sunken scrollbar track with classic raised up/down arrow end-caps
-        self.fill_rect(x, y, 6, h, self.pal.input_bg);
+        mx: i32,
+        my: i32,
+        mouse_clicked: bool,
+        mouse_down: bool,
+        interactive: bool,
+    ) -> Option<usize> {
+        let w = Self::SCROLLBAR_W;
+        let btn_h = 9;
+        let max_scroll = total.saturating_sub(visible);
+
+        // Sunken track background
+        self.fill_rect(x, y, w, h, self.pal.input_bg);
         self.vline(x, y, h, self.pal.win_lo2);
 
-        if h >= 18 {
-            // Top cap
-            self.fill_rect(x + 1, y, 5, 6, self.pal.btn_bg);
-            self.hline(x + 1, y, 5, self.pal.win_hi);
-            self.hline(x + 1, y + 5, 5, self.pal.win_lo2);
-            self.put_pixel(x + 3, y + 2, self.pal.text);
-            self.hline(x + 2, y + 3, 3, self.pal.text);
+        let mut new_scroll: Option<usize> = None;
 
-            // Bottom cap
-            let by = y + h - 6;
-            self.fill_rect(x + 1, by, 5, 6, self.pal.btn_bg);
-            self.hline(x + 1, by, 5, self.pal.win_hi);
-            self.hline(x + 1, by + 5, 5, self.pal.win_lo2);
-            self.hline(x + 2, by + 2, 3, self.pal.text);
-            self.put_pixel(x + 3, by + 3, self.pal.text);
+        if h >= btn_h * 2 + 4 {
+            let up_hov = interactive && point_in(mx, my, x, y, w, btn_h);
+            let dn_y = y + h - btn_h;
+            let dn_hov = interactive && point_in(mx, my, x, dn_y, w, btn_h);
+
+            // Up arrow button
+            let up_bg = if up_hov { self.pal.btn_hover } else { self.pal.btn_bg };
+            self.fill_rect(x + 1, y, w - 1, btn_h, up_bg);
+            self.hline(x + 1, y, w - 1, self.pal.win_hi);
+            self.vline(x + 1, y, btn_h, self.pal.win_hi);
+            self.hline(x + 1, y + btn_h - 1, w - 1, self.pal.win_lo2);
+            self.vline(x + w - 1, y, btn_h, self.pal.win_lo2);
+            // Crisp ▲ glyph
+            self.put_pixel(x + 5, y + 3, self.pal.text);
+            self.hline(x + 4, y + 4, 3, self.pal.text);
+            self.hline(x + 3, y + 5, 5, self.pal.text);
+
+            // Down arrow button
+            let dn_bg = if dn_hov { self.pal.btn_hover } else { self.pal.btn_bg };
+            self.fill_rect(x + 1, dn_y, w - 1, btn_h, dn_bg);
+            self.hline(x + 1, dn_y, w - 1, self.pal.win_hi);
+            self.vline(x + 1, dn_y, btn_h, self.pal.win_hi);
+            self.hline(x + 1, dn_y + btn_h - 1, w - 1, self.pal.win_lo2);
+            self.vline(x + w - 1, dn_y, btn_h, self.pal.win_lo2);
+            // Crisp ▼ glyph
+            self.hline(x + 3, dn_y + 3, 5, self.pal.text);
+            self.hline(x + 4, dn_y + 4, 3, self.pal.text);
+            self.put_pixel(x + 5, dn_y + 5, self.pal.text);
+
+            if up_hov && mouse_clicked && max_scroll > 0 {
+                new_scroll = Some(scroll.saturating_sub(3));
+            } else if dn_hov && mouse_clicked && max_scroll > 0 {
+                new_scroll = Some((scroll + 3).min(max_scroll));
+            }
+
+            if max_scroll > 0 {
+                let track_y = y + btn_h;
+                let track_h = (h - btn_h * 2).max(1) as usize;
+                let thumb_h = ((visible * track_h) / total).clamp(10, track_h);
+                let movable = track_h.saturating_sub(thumb_h);
+
+                if interactive
+                    && mouse_down
+                    && point_in(mx, my, x, track_y, w, track_h as i32)
+                    && movable > 0
+                {
+                    let rel = (my - track_y - (thumb_h as i32 / 2)).clamp(0, movable as i32) as usize;
+                    let mapped = (rel * max_scroll + movable / 2) / movable;
+                    new_scroll = Some(mapped.min(max_scroll));
+                }
+
+                let cur_scroll = new_scroll.unwrap_or(scroll).min(max_scroll);
+                let thumb_y = if movable == 0 {
+                    0
+                } else {
+                    ((cur_scroll * movable) / max_scroll) as i32
+                };
+                let ty = track_y + thumb_y;
+                let th = thumb_h as i32;
+                let thumb_hov = interactive && point_in(mx, my, x + 1, ty, w - 1, th);
+                let tbg = if thumb_hov || (interactive && mouse_down && point_in(mx, my, x, track_y, w, track_h as i32)) {
+                    self.pal.btn_hover
+                } else {
+                    self.pal.btn_bg
+                };
+                self.fill_rect(x + 1, ty, w - 1, th, tbg);
+                self.hline(x + 1, ty, w - 1, self.pal.win_hi);
+                self.vline(x + 1, ty, th, self.pal.win_hi);
+                self.hline(x + 1, ty + th - 1, w - 1, self.pal.win_lo2);
+                self.vline(x + w - 1, ty, th, self.pal.win_lo2);
+            }
         }
 
-        if total <= visible || h <= 20 {
-            return;
-        }
-        let track_y = y + 7;
-        let track_h = (h - 14) as usize;
-        let thumb_h = ((visible * track_h) / total).clamp(6, track_h);
-        let max_scroll = total - visible;
-        let thumb_y = ((scroll.min(max_scroll) * (track_h - thumb_h)) / max_scroll.max(1)) as i32;
-        self.fill_rect(x + 1, track_y + thumb_y, 5, thumb_h as i32, self.pal.btn_hover);
-        self.hline(x + 1, track_y + thumb_y, 5, self.pal.win_hi);
-        self.hline(x + 1, track_y + thumb_y + thumb_h as i32 - 1, 5, self.pal.win_lo2);
+        new_scroll
     }
 
     pub fn draw_text_input(
