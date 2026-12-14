@@ -81,6 +81,7 @@ pub enum GuiAction {
     LoadState(u8),
     SelectState(u8),
     ApplyVideo,
+    ToggleFullscreen,
     ApplyAudio,
     SaveConfig,
     Quit,
@@ -627,7 +628,15 @@ impl GuiState {
             }
         }
 
-        // Right-side classic grey [X] quit button on the topbar
+        // Right-side classic grey [□] (fullscreen toggle) and [X] (quit) buttons on the topbar
+        let fx = ox + BASE_GUI_W as i32 - 24;
+        let f_hov = point_in(self.mouse_x, self.mouse_y, fx, 2, 10, 10);
+        c.draw_menu_button(fx, 2, 10, 10, "", f_hov, false);
+        c.rect_outline(fx + 3, 5, 4, 4, c.pal.text);
+        if f_hov && self.mouse_clicked {
+            self.pending_actions.push(GuiAction::ToggleFullscreen);
+        }
+
         let qx = ox + BASE_GUI_W as i32 - 12;
         let q_hov = point_in(self.mouse_x, self.mouse_y, qx, 2, 10, 10);
         c.draw_menu_button(qx, 2, 10, 10, "X", q_hov, false);
@@ -887,8 +896,8 @@ impl GuiState {
         c.draw_window(x, y, w, h, title, focused, true);
 
         if interactive && self.mouse_clicked {
-            // Close button [X]
-            if point_in(self.mouse_x, self.mouse_y, x + w - 11, y + 2, 9, 9) {
+            // Flush top-right 11x10 close button [X]
+            if point_in(self.mouse_x, self.mouse_y, x + w - 11, y, 11, 10) {
                 return true;
             }
             // Bottom-right resize grip (10x10 corner hit area)
@@ -902,8 +911,8 @@ impl GuiState {
                 };
                 return false;
             }
-            // Title bar drag
-            if point_in(self.mouse_x, self.mouse_y, x + 2, y + 2, w - 16, 11) {
+            // Flush 10px title bar drag
+            if point_in(self.mouse_x, self.mouse_y, x, y, w - 11, 10) {
                 self.drag_mode = DragMode::Move {
                     win_idx,
                     off_x: self.mouse_x - x,

@@ -361,6 +361,11 @@ impl App {
                     self.apply_video_settings();
                     self.cfg.save();
                 }
+                GuiAction::ToggleFullscreen => {
+                    self.cfg.video.fullscreen = !self.cfg.video.fullscreen;
+                    self.apply_video_settings();
+                    self.cfg.save();
+                }
                 GuiAction::ApplyAudio => {
                     self.audio.set_settings(self.cfg.sound.enabled, self.cfg.sound.volume);
                     self.cfg.save();

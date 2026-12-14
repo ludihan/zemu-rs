@@ -354,33 +354,48 @@ impl<'a> Canvas<'a> {
         if self.shadow {
             self.fill_rect_alpha(x + 6, y + 6, w, h, 0x0000_0000, 110);
         }
-        // Vibrant royal-blue window body
-        self.panel_box(x, y, w, h, true);
 
-        // Classic cool grey-blue metallic gradient title bar (12px tall)
-        if focused {
-            self.fill_vgrad(x + 1, y + 1, w - 2, 11, self.pal.title_top, self.pal.title_bot, 256);
+        // Royal-blue window body below the 10px title bar
+        let body_y = y + 10;
+        let body_h = (h - 10).max(4);
+        if self.transparent {
+            self.fill_rect_alpha(x, body_y, w, body_h, self.pal.win_bg, 214);
         } else {
-            self.fill_rect(x + 1, y + 1, w - 2, 11, self.pal.title_inactive);
+            self.fill_rect(x, body_y, w, body_h, self.pal.win_bg);
         }
-        self.hline(x + 1, y + 1, w - 2, self.pal.btn_hi);
-        self.hline(x + 1, y + 12, w - 2, self.pal.btn_lo);
+        // Subtle 1px blue bevel around the window body
+        self.vline(x, body_y, body_h, self.pal.win_hi);
+        self.hline(x, y + h - 1, w, self.pal.win_lo);
+        self.vline(x + w - 1, body_y, body_h, self.pal.win_lo);
 
-        let max_title_chars = ((w - 20) / CHAR_W).max(1) as usize;
+        // Flush 10px metallic grey-lavender title bar spanning full window width
+        let (t_top, t_bot) = if focused {
+            (self.pal.title_top, self.pal.title_bot)
+        } else {
+            (self.pal.title_inactive, self.pal.btn_lo)
+        };
+        self.fill_vgrad(x, y, w, 10, t_top, t_bot, 256);
+        self.hline(x, y, w, self.pal.btn_hi);
+        self.vline(x, y, 10, self.pal.btn_hi);
+        self.hline(x, y + 9, w, self.pal.btn_lo);
+        self.vline(x + w - 1, y, 10, self.pal.btn_lo);
+
+        let max_title_chars = ((w - 18) / CHAR_W).max(1) as usize;
         let text_col = if focused { self.pal.text } else { self.pal.text_dim };
-        self.draw_text_clipped(x + 5, y + 4, max_title_chars, title, text_col);
+        self.draw_text_clipped(x + 3, y + 2, max_title_chars, title, text_col);
 
-        // Classic raised grey 9x9 [X] close button with crisp centered dark X
+        // Flush top-right 11x10 raised grey-lavender [X] button matching title bar
         let cx = x + w - 11;
-        let cy = y + 2;
-        self.fill_rect(cx, cy, 9, 9, self.pal.btn_bg);
-        self.hline(cx, cy, 9, self.pal.btn_hi);
-        self.vline(cx, cy, 9, self.pal.btn_hi);
-        self.hline(cx, cy + 8, 9, self.pal.btn_lo);
-        self.vline(cx + 8, cy, 9, self.pal.btn_lo);
+        let cy = y;
+        self.fill_vgrad(cx + 1, cy + 1, 9, 8, self.pal.title_top, self.pal.title_bot, 256);
+        self.hline(cx, cy, 11, self.pal.btn_hi);
+        self.vline(cx, cy, 10, self.pal.btn_hi);
+        self.hline(cx, cy + 9, 11, self.pal.btn_lo);
+        self.vline(cx + 10, cy, 10, self.pal.btn_lo);
+        // Crisp centered 5x5 dark X (3px margin left/right, 2px top, 3px bottom)
         for i in 0..5 {
-            self.put_pixel(cx + 2 + i, cy + 2 + i, self.pal.text_dark);
-            self.put_pixel(cx + 6 - i, cy + 2 + i, self.pal.text_dark);
+            self.put_pixel(cx + 3 + i, cy + 2 + i, self.pal.text_dark);
+            self.put_pixel(cx + 7 - i, cy + 2 + i, self.pal.text_dark);
         }
 
         if resizable {
