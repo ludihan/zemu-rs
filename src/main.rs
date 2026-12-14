@@ -333,6 +333,18 @@ impl App {
                         self.show_osd("GAME RESET.");
                     }
                 }
+                GuiAction::UnloadCore => {
+                    if self.core.is_some() {
+                        self.audio.clear();
+                        self.core = None;
+                        self.game_buf.fill(0);
+                        self.gui.visible = true;
+                        self.sync_cursor_visibility();
+                        self.show_osd("CORE UNLOADED.");
+                    } else {
+                        self.show_osd("NO CORE LOADED.");
+                    }
+                }
                 GuiAction::SaveState(slot) => {
                     if let Some(cr) = self.core.as_ref() {
                         match cr.save_state(slot) {

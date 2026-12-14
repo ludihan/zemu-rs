@@ -77,6 +77,7 @@ pub enum GuiAction {
     LoadCore(PathBuf),
     LoadRom(PathBuf),
     ResetGame,
+    UnloadCore,
     SaveState(u8),
     LoadState(u8),
     SelectState(u8),
@@ -670,6 +671,7 @@ impl GuiState {
                         MenuItem::Entry("GET CORES", 3),
                         MenuItem::Entry("RUN  [ESC]", 4),
                         MenuItem::Entry("RESET", 5),
+                        MenuItem::Entry("UNLOAD CORE", 45),
                         MenuItem::Sep,
                         MenuItem::Entry("SAVE STATE", 6),
                         MenuItem::Entry("OPEN STATE", 7),
@@ -862,6 +864,7 @@ impl GuiState {
                                         core.as_ref(),
                                         downloader,
                                     ),
+                                    45 => self.pending_actions.push(GuiAction::UnloadCore),
                                     _ => {}
                                 }
                             }
