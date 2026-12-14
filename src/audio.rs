@@ -1,6 +1,4 @@
-use libloading::{Library, Symbol};
 use std::collections::VecDeque;
-use std::ffi::{CString, c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -10,45 +8,146 @@ const OUTPUT_SAMPLE_RATE: u32 = 48000;
 const MAX_BUFFERED_SAMPLES: usize = 32768;
 const CHUNK_FRAMES: usize = 512;
 
-#[repr(C)]
-struct PaSampleSpec {
-    format: c_int,
-    rate: u32,
-    channels: u8,
+/// Isolated FFI boundary for dynamic `libpulse-simple.so.0` playback.
+mod pulse {
+    use libloading::{Library, Symbol};
+    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::ptr::NonNull;
+
+    #[repr(C)]
+    struct PaSampleSpec {
+        format: c_int,
+        rate: u32,
+        channels: u8,
+    }
+
+    #[repr(C)]
+    struct PaBufferAttr {
+        maxlength: u32,
+        tlength: u32,
+        prebuf: u32,
+        minreq: u32,
+        fragsize: u32,
+    }
+
+    const PA_SAMPLE_S16LE: c_int = 3;
+    const PA_STREAM_PLAYBACK: c_int = 1;
+
+    type PaSimpleNewFn = unsafe extern "C" fn(
+        server: *const c_char,
+        name: *const c_char,
+        dir: c_int,
+        dev: *const c_char,
+        stream_name: *const c_char,
+        ss: *const PaSampleSpec,
+        map: *const c_void,
+        attr: *const PaBufferAttr,
+        error: *mut c_int,
+    ) -> *mut c_void;
+
+    type PaSimpleWriteFn = unsafe extern "C" fn(
+        s: *mut c_void,
+        data: *const c_void,
+        bytes: usize,
+        error: *mut c_int,
+    ) -> c_int;
+
+    type PaSimpleFreeFn = unsafe extern "C" fn(s: *mut c_void);
+
+    /// Safe RAII wrapper over a `pa_simple` playback stream.
+    /// Field order guarantees `handle` is freed in `Drop` before `_lib` is unloaded.
+    pub struct PulseStream {
+        handle: NonNull<c_void>,
+        pa_write: PaSimpleWriteFn,
+        pa_free: PaSimpleFreeFn,
+        _lib: Library,
+    }
+
+    // SAFETY: `PulseStream` exclusively owns its `pa_simple` handle and is moved once to the audio thread.
+    unsafe impl Send for PulseStream {}
+
+    impl PulseStream {
+        pub fn open(
+            app_name: &str,
+            stream_name: &str,
+            rate: u32,
+            channels: u8,
+            chunk_frames: usize,
+        ) -> Option<Self> {
+            let app_c = CString::new(app_name).ok()?;
+            let stream_c = CString::new(stream_name).ok()?;
+
+            // SAFETY: Loading the standard system PulseAudio simple library and resolving its C ABI symbols.
+            let lib = unsafe { Library::new("libpulse-simple.so.0") }.ok()?;
+            let (pa_new, pa_write, pa_free) = unsafe {
+                let s_new: Symbol<PaSimpleNewFn> = lib.get(b"pa_simple_new\0").ok()?;
+                let s_write: Symbol<PaSimpleWriteFn> = lib.get(b"pa_simple_write\0").ok()?;
+                let s_free: Symbol<PaSimpleFreeFn> = lib.get(b"pa_simple_free\0").ok()?;
+                (*s_new, *s_write, *s_free)
+            };
+
+            let spec = PaSampleSpec {
+                format: PA_SAMPLE_S16LE,
+                rate,
+                channels,
+            };
+            let attr = PaBufferAttr {
+                maxlength: u32::MAX,
+                tlength: (chunk_frames * 4 * 4) as u32,
+                prebuf: u32::MAX,
+                minreq: u32::MAX,
+                fragsize: u32::MAX,
+            };
+            let mut err: c_int = 0;
+
+            // SAFETY: All pointers passed are valid for the duration of the call.
+            let raw = unsafe {
+                pa_new(
+                    std::ptr::null(),
+                    app_c.as_ptr(),
+                    PA_STREAM_PLAYBACK,
+                    std::ptr::null(),
+                    stream_c.as_ptr(),
+                    &spec,
+                    std::ptr::null(),
+                    &attr,
+                    &mut err,
+                )
+            };
+            let handle = NonNull::new(raw)?;
+
+            Some(Self {
+                handle,
+                pa_write,
+                pa_free,
+                _lib: lib,
+            })
+        }
+
+        pub fn write_i16(&mut self, samples: &[i16]) -> bool {
+            let mut err: c_int = 0;
+            // SAFETY: `self.handle` is valid and `samples` is a valid contiguous slice of i16.
+            let res = unsafe {
+                (self.pa_write)(
+                    self.handle.as_ptr(),
+                    samples.as_ptr() as *const c_void,
+                    std::mem::size_of_val(samples),
+                    &mut err,
+                )
+            };
+            res >= 0
+        }
+    }
+
+    impl Drop for PulseStream {
+        fn drop(&mut self) {
+            // SAFETY: `self.handle` is uniquely owned and freed exactly once before `_lib` drops.
+            unsafe { (self.pa_free)(self.handle.as_ptr()) };
+        }
+    }
 }
 
-#[repr(C)]
-struct PaBufferAttr {
-    maxlength: u32,
-    tlength: u32,
-    prebuf: u32,
-    minreq: u32,
-    fragsize: u32,
-}
-
-const PA_SAMPLE_S16LE: c_int = 3;
-const PA_STREAM_PLAYBACK: c_int = 1;
-
-type PaSimpleNewFn = unsafe extern "C" fn(
-    server: *const c_char,
-    name: *const c_char,
-    dir: c_int,
-    dev: *const c_char,
-    stream_name: *const c_char,
-    ss: *const PaSampleSpec,
-    map: *const c_void,
-    attr: *const PaBufferAttr,
-    error: *mut c_int,
-) -> *mut c_void;
-
-type PaSimpleWriteFn = unsafe extern "C" fn(
-    s: *mut c_void,
-    data: *const c_void,
-    bytes: usize,
-    error: *mut c_int,
-) -> c_int;
-
-type PaSimpleFreeFn = unsafe extern "C" fn(s: *mut c_void);
+use pulse::PulseStream;
 
 struct RingState {
     samples: VecDeque<f32>,
@@ -93,59 +192,10 @@ impl AudioOutput {
         state: Arc<Mutex<RingState>>,
         running: Arc<AtomicBool>,
     ) -> Option<JoinHandle<()>> {
-        // Probe libpulse-simple.so.0 dynamically so no C dev headers are needed at compile time
-        let lib = unsafe { Library::new("libpulse-simple.so.0") }.ok()?;
+        let mut stream =
+            PulseStream::open("zemu", "audio", OUTPUT_SAMPLE_RATE, 2, CHUNK_FRAMES)?;
 
         Some(thread::spawn(move || {
-            let (pa_new, pa_write, pa_free) = unsafe {
-                let Ok(s_new): Result<Symbol<PaSimpleNewFn>, _> = lib.get(b"pa_simple_new\0")
-                else {
-                    return;
-                };
-                let Ok(s_write): Result<Symbol<PaSimpleWriteFn>, _> =
-                    lib.get(b"pa_simple_write\0")
-                else {
-                    return;
-                };
-                let Ok(s_free): Result<Symbol<PaSimpleFreeFn>, _> = lib.get(b"pa_simple_free\0")
-                else {
-                    return;
-                };
-                (*s_new, *s_write, *s_free)
-            };
-
-            let app_name = CString::new("zemu").unwrap();
-            let stream_name = CString::new("audio").unwrap();
-            let spec = PaSampleSpec {
-                format: PA_SAMPLE_S16LE,
-                rate: OUTPUT_SAMPLE_RATE,
-                channels: 2,
-            };
-            let attr = PaBufferAttr {
-                maxlength: u32::MAX,
-                tlength: (CHUNK_FRAMES * 4 * 4) as u32,
-                prebuf: u32::MAX,
-                minreq: u32::MAX,
-                fragsize: u32::MAX,
-            };
-            let mut err: c_int = 0;
-            let handle = unsafe {
-                pa_new(
-                    std::ptr::null(),
-                    app_name.as_ptr(),
-                    PA_STREAM_PLAYBACK,
-                    std::ptr::null(),
-                    stream_name.as_ptr(),
-                    &spec,
-                    std::ptr::null(),
-                    &attr,
-                    &mut err,
-                )
-            };
-            if handle.is_null() {
-                return;
-            }
-
             let mut out_chunk = vec![0i16; CHUNK_FRAMES * 2];
             while running.load(Ordering::Relaxed) {
                 let has_audio = if let Ok(mut st) = state.lock() {
@@ -173,18 +223,8 @@ impl AudioOutput {
                     continue;
                 }
 
-                let mut werr: c_int = 0;
-                unsafe {
-                    pa_write(
-                        handle,
-                        out_chunk.as_ptr() as *const c_void,
-                        out_chunk.len() * std::mem::size_of::<i16>(),
-                        &mut werr,
-                    );
-                }
+                stream.write_i16(&out_chunk);
             }
-
-            unsafe { pa_free(handle) };
         }))
     }
 
