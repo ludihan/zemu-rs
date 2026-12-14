@@ -78,6 +78,11 @@ enum TextField {
     PathSystem,
 }
 
+enum MenuItem {
+    Entry(&'static str, i32),
+    Sep,
+}
+
 pub struct GuiState {
     pub visible: bool,
     pub open_menu: Option<TopMenu>,
@@ -141,7 +146,7 @@ impl GuiState {
             visible: true,
             open_menu: None,
             active_window: ActiveWindow::None,
-            win_x: 16,
+            win_x: 12,
             win_y: 22,
             dragging: false,
             drag_off_x: 0,
@@ -181,7 +186,7 @@ impl GuiState {
         self.effects.disturb_water(self.mouse_x, self.mouse_y);
         if self.dragging {
             self.win_x = (self.mouse_x - self.drag_off_x).clamp(2, GUI_W as i32 - 40);
-            self.win_y = (self.mouse_y - self.drag_off_y).clamp(13, GUI_H as i32 - 24);
+            self.win_y = (self.mouse_y - self.drag_off_y).clamp(15, GUI_H as i32 - 24);
         }
     }
 
@@ -263,7 +268,7 @@ impl GuiState {
         self.focused_field = TextField::None;
         let (w, h) = window_size(win);
         self.win_x = ((GUI_W as i32 - w) / 2).max(2);
-        self.win_y = (13 + (GUI_H as i32 - 13 - h) / 2).max(14);
+        self.win_y = (14 + (GUI_H as i32 - 14 - h) / 2).max(16);
 
         match win {
             ActiveWindow::Load(mode) => {
@@ -384,23 +389,27 @@ impl GuiState {
         self.effects.render(buf, &cfg.gui, game_backdrop);
         let mut canvas = Canvas::new(buf, &cfg.gui);
 
-        // Draw active window first (so dropdowns appear on top of windows!)
+        // Draw active window first (so dropdowns appear on top of windows)
         if self.active_window != ActiveWindow::None {
             self.handle_and_draw_window(&mut canvas, cfg, core, input, downloader);
         } else {
-            // Subtle bottom status bar hint when no window is open
+            // Sleek translucent bottom status bar when idle on the desktop
+            let bar_y = GUI_H as i32 - 13;
+            let alpha = if cfg.gui.transparent { 210 } else { 256 };
+            canvas.fill_vgrad(0, bar_y, GUI_W as i32, 13, canvas.pal.bar_top, canvas.pal.bar_bot, alpha);
+            canvas.hline(0, bar_y, GUI_W as i32, canvas.pal.outer_border);
+            canvas.hline(0, bar_y + 1, GUI_W as i32, canvas.pal.win_hi);
+
             let hint = if let Some(c) = core.as_ref() {
                 if c.game_loaded {
                     format!("CORE: {}  [ESC: RESUME]", c.info.name.to_uppercase())
                 } else {
-                    format!("CORE: {}  [GAME->LOAD]", c.info.name.to_uppercase())
+                    format!("CORE: {}  [GAME->LOAD ROM]", c.info.name.to_uppercase())
                 }
             } else {
-                "NO CORE LOADED - GAME->GET CORES OR LOAD CORE".into()
+                "ZEMU READY  -  GAME->GET CORES OR LOAD".into()
             };
-            canvas.fill_rect_alpha(0, GUI_H as i32 - 11, GUI_W as i32, 11, canvas.pal.bar_bg, 200);
-            canvas.hline(0, GUI_H as i32 - 11, GUI_W as i32, canvas.pal.win_hi);
-            canvas.draw_text_clipped(4, GUI_H as i32 - 8, 41, &hint, canvas.pal.text_dim);
+            canvas.draw_text_clipped(5, bar_y + 4, 41, &hint, canvas.pal.text_dim);
         }
 
         // Top menu bar & dropdowns
@@ -426,32 +435,44 @@ impl GuiState {
         core: &Option<LibretroCore>,
         downloader: &CoreDownloader,
     ) {
-        c.fill_rect(0, 0, GUI_W as i32, 12, c.pal.bar_bg);
-        c.hline(0, 11, GUI_W as i32, c.pal.win_lo);
+        let alpha = if cfg.gui.transparent { 236 } else { 256 };
+        c.fill_vgrad(0, 0, GUI_W as i32, 14, c.pal.bar_top, c.pal.bar_bot, alpha);
         c.hline(0, 0, GUI_W as i32, c.pal.win_hi);
+        c.hline(0, 12, GUI_W as i32, c.pal.win_lo);
+        c.hline(0, 13, GUI_W as i32, c.pal.outer_border);
 
         let items: [(TopMenu, &str, i32, i32); 6] = [
-            (TopMenu::Quick, "↓", 2, 11),
-            (TopMenu::Game, "GAME", 15, 30),
-            (TopMenu::Config, "CONFIG", 47, 42),
-            (TopMenu::Cheat, "CHEAT", 91, 36),
-            (TopMenu::Netplay, "NETPLAY", 129, 48),
-            (TopMenu::Misc, "MISC", 179, 30),
+            (TopMenu::Quick, "↓", 2, 12),
+            (TopMenu::Game, "GAME", 16, 30),
+            (TopMenu::Config, "CONFIG", 48, 42),
+            (TopMenu::Cheat, "CHEAT", 92, 36),
+            (TopMenu::Netplay, "NETPLAY", 130, 48),
+            (TopMenu::Misc, "MISC", 180, 30),
         ];
 
         let mut clicked_menu_bar = false;
         for (menu, label, x, w) in items {
-            let hovered = point_in(self.mouse_x, self.mouse_y, x, 1, w, 10);
+            let hovered = point_in(self.mouse_x, self.mouse_y, x, 1, w, 11);
             let is_open = self.open_menu == Some(menu);
             if hovered || is_open {
-                c.bevel_box(x, 1, w, 10, c.pal.btn_hover, !is_open);
+                c.fill_vgrad(
+                    x,
+                    1,
+                    w,
+                    11,
+                    c.pal.btn_hover_top,
+                    c.pal.btn_hover_bot,
+                    256,
+                );
+                c.rect_outline(x, 1, w, 11, c.pal.outer_border);
+                c.hline(x + 1, 2, w - 2, c.pal.win_hi);
             }
             let col = if hovered || is_open {
                 c.pal.text_accent
             } else {
                 c.pal.text
             };
-            c.draw_text(x + 3, 3, label, col);
+            c.draw_text(x + 3, 4, label, col);
 
             if hovered && self.mouse_clicked {
                 clicked_menu_bar = true;
@@ -479,189 +500,221 @@ impl GuiState {
             let mins = (secs / 60) % 60;
             let hrs = (secs / 3600) % 24;
             let clock = format!("{:02}:{:02}", hrs, mins);
-            c.draw_text(GUI_W as i32 - 33, 3, &clock, c.pal.text_dim);
+            c.draw_text(GUI_W as i32 - 33, 4, &clock, c.pal.text_dim);
         }
 
         // Draw open dropdown
         if let Some(menu) = self.open_menu {
-            let (dx, entries): (i32, Vec<(&str, i32)>) = match menu {
+            let (dx, entries): (i32, Vec<MenuItem>) = match menu {
                 TopMenu::Game => (
-                    15,
+                    16,
                     vec![
-                        ("LOAD ROM", 1),
-                        ("LOAD CORE", 2),
-                        ("GET CORES", 3),
-                        ("RUN", 4),
-                        ("RESET", 5),
-                        ("SAVE STATE", 6),
-                        ("OPEN STATE", 7),
-                        ("PICK STATE", 8),
-                        ("QUIT", 9),
+                        MenuItem::Entry("LOAD ROM", 1),
+                        MenuItem::Entry("LOAD CORE", 2),
+                        MenuItem::Entry("GET CORES", 3),
+                        MenuItem::Sep,
+                        MenuItem::Entry("RUN", 4),
+                        MenuItem::Entry("RESET", 5),
+                        MenuItem::Sep,
+                        MenuItem::Entry("SAVE STATE", 6),
+                        MenuItem::Entry("OPEN STATE", 7),
+                        MenuItem::Entry("PICK STATE", 8),
+                        MenuItem::Sep,
+                        MenuItem::Entry("QUIT", 9),
                     ],
                 ),
                 TopMenu::Config => (
-                    47,
+                    48,
                     vec![
-                        ("INPUT", 10),
-                        ("VIDEO", 11),
-                        ("SOUND", 12),
-                        ("SPEED", 13),
-                        ("PATHS", 14),
-                        ("OPTIONS", 15),
+                        MenuItem::Entry("INPUT", 10),
+                        MenuItem::Sep,
+                        MenuItem::Entry("VIDEO", 11),
+                        MenuItem::Entry("SOUND", 12),
+                        MenuItem::Entry("SPEED", 13),
+                        MenuItem::Sep,
+                        MenuItem::Entry("PATHS", 14),
+                        MenuItem::Entry("OPTIONS", 15),
                     ],
                 ),
-                TopMenu::Cheat => (91, vec![("ADD CODE", 20), ("BROWSE", 21)]),
-                TopMenu::Netplay => (129, vec![("INTERNET", 30)]),
-                TopMenu::Misc => (
-                    175,
+                TopMenu::Cheat => (
+                    92,
                     vec![
-                        ("CORE INFO", 40),
-                        ("CORE OPT", 41),
-                        ("MISC KEYS", 42),
-                        ("GUI OPT", 43),
-                        ("ABOUT", 44),
+                        MenuItem::Entry("ADD CODE", 20),
+                        MenuItem::Entry("BROWSE", 21),
+                    ],
+                ),
+                TopMenu::Netplay => (130, vec![MenuItem::Entry("INTERNET", 30)]),
+                TopMenu::Misc => (
+                    172,
+                    vec![
+                        MenuItem::Entry("CORE INFO", 40),
+                        MenuItem::Entry("CORE OPT", 41),
+                        MenuItem::Sep,
+                        MenuItem::Entry("MISC KEYS", 42),
+                        MenuItem::Entry("GUI OPT", 43),
+                        MenuItem::Sep,
+                        MenuItem::Entry("ABOUT", 44),
                     ],
                 ),
                 TopMenu::Quick => (2, vec![]),
             };
 
             if !entries.is_empty() {
-                let dw = 78;
-                let dh = (entries.len() as i32) * 10 + 4;
-                let dy = 12;
-                if c.shadow {
-                    c.fill_rect_alpha(dx + 3, dy + 3, dw, dh, 0x0000_0000, 128);
+                let dw = 80;
+                let mut dh = 6;
+                for it in &entries {
+                    dh += match it {
+                        MenuItem::Entry(_, _) => 10,
+                        MenuItem::Sep => 4,
+                    };
                 }
-                c.bevel_box(dx, dy, dw, dh, c.pal.win_bg, true);
+                let dy = 13;
+                if c.shadow {
+                    c.fill_rect_alpha(dx + 3, dy + 3, dw, dh, 0x0000_0000, 108);
+                }
+                c.panel_box(dx, dy, dw, dh, true);
 
                 let mut clicked_item = false;
-                for (i, (label, id)) in entries.iter().enumerate() {
-                    let iy = dy + 2 + (i as i32) * 10;
-                    let hov = point_in(self.mouse_x, self.mouse_y, dx + 2, iy, dw - 4, 10);
-                    if hov {
-                        c.fill_rect(dx + 2, iy, dw - 4, 9, c.pal.list_sel);
-                    }
-                    let col = if hov { c.pal.text_accent } else { c.pal.text };
-                    c.draw_text(dx + 5, iy + 2, label, col);
+                let mut cy = dy + 3;
+                for it in &entries {
+                    match it {
+                        MenuItem::Sep => {
+                            c.divider(dx + 4, cy + 1, dw - 8);
+                            cy += 4;
+                        }
+                        MenuItem::Entry(label, id) => {
+                            let hov = point_in(self.mouse_x, self.mouse_y, dx + 3, cy, dw - 6, 10);
+                            if hov {
+                                c.fill_rect(dx + 3, cy, dw - 6, 10, c.pal.list_sel);
+                            }
+                            let col = if hov { c.pal.text_accent } else { c.pal.text };
+                            c.draw_text(dx + 7, cy + 2, label, col);
 
-                    if hov && self.mouse_clicked {
-                        clicked_item = true;
-                        self.open_menu = None;
-                        match *id {
-                            1 => self.open_window(
-                                ActiveWindow::Load(LoadMode::Rom),
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            2 => self.open_window(
-                                ActiveWindow::Load(LoadMode::Core),
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            3 => self.open_window(
-                                ActiveWindow::CoreDownloader,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            4 => self.pending_actions.push(GuiAction::ResumeGame),
-                            5 => self.pending_actions.push(GuiAction::ResetGame),
-                            6 => self.pending_actions.push(GuiAction::SaveState(self.state_slot)),
-                            7 => self.pending_actions.push(GuiAction::LoadState(self.state_slot)),
-                            8 => self.open_window(
-                                ActiveWindow::PickState,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            9 => self.pending_actions.push(GuiAction::Quit),
-                            10 => self.open_window(
-                                ActiveWindow::ConfigInput,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            11 => self.open_window(
-                                ActiveWindow::ConfigVideo,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            12 => self.open_window(
-                                ActiveWindow::ConfigSound,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            13 => self.open_window(
-                                ActiveWindow::ConfigSpeed,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            14 => self.open_window(
-                                ActiveWindow::ConfigPaths,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            15 => self.open_window(
-                                ActiveWindow::ConfigOptions,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            20 => self.open_window(
-                                ActiveWindow::CheatAdd,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            21 => self.open_window(
-                                ActiveWindow::CheatBrowse,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            30 => self.open_window(
-                                ActiveWindow::Netplay,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            40 => self.open_window(
-                                ActiveWindow::CoreInfo,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            41 => self.open_window(
-                                ActiveWindow::CoreOptions,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            42 => self.open_window(
-                                ActiveWindow::MiscKeys,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            43 => self.open_window(
-                                ActiveWindow::GuiOpt,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            44 => self.open_window(
-                                ActiveWindow::About,
-                                cfg,
-                                core.as_ref(),
-                                downloader,
-                            ),
-                            _ => {}
+                            if hov && self.mouse_clicked {
+                                clicked_item = true;
+                                self.open_menu = None;
+                                match *id {
+                                    1 => self.open_window(
+                                        ActiveWindow::Load(LoadMode::Rom),
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    2 => self.open_window(
+                                        ActiveWindow::Load(LoadMode::Core),
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    3 => self.open_window(
+                                        ActiveWindow::CoreDownloader,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    4 => self.pending_actions.push(GuiAction::ResumeGame),
+                                    5 => self.pending_actions.push(GuiAction::ResetGame),
+                                    6 => self
+                                        .pending_actions
+                                        .push(GuiAction::SaveState(self.state_slot)),
+                                    7 => self
+                                        .pending_actions
+                                        .push(GuiAction::LoadState(self.state_slot)),
+                                    8 => self.open_window(
+                                        ActiveWindow::PickState,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    9 => self.pending_actions.push(GuiAction::Quit),
+                                    10 => self.open_window(
+                                        ActiveWindow::ConfigInput,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    11 => self.open_window(
+                                        ActiveWindow::ConfigVideo,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    12 => self.open_window(
+                                        ActiveWindow::ConfigSound,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    13 => self.open_window(
+                                        ActiveWindow::ConfigSpeed,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    14 => self.open_window(
+                                        ActiveWindow::ConfigPaths,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    15 => self.open_window(
+                                        ActiveWindow::ConfigOptions,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    20 => self.open_window(
+                                        ActiveWindow::CheatAdd,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    21 => self.open_window(
+                                        ActiveWindow::CheatBrowse,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    30 => self.open_window(
+                                        ActiveWindow::Netplay,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    40 => self.open_window(
+                                        ActiveWindow::CoreInfo,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    41 => self.open_window(
+                                        ActiveWindow::CoreOptions,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    42 => self.open_window(
+                                        ActiveWindow::MiscKeys,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    43 => self.open_window(
+                                        ActiveWindow::GuiOpt,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    44 => self.open_window(
+                                        ActiveWindow::About,
+                                        cfg,
+                                        core.as_ref(),
+                                        downloader,
+                                    ),
+                                    _ => {}
+                                }
+                            }
+                            cy += 10;
                         }
                     }
                 }
@@ -689,19 +742,18 @@ impl GuiState {
 
         c.draw_window(x, y, w, h, title);
 
-        // Only process window clicks when no dropdown menu is open
         let interactive = self.open_menu.is_none();
 
         if interactive && self.mouse_clicked {
             // Close button [X]
-            if point_in(self.mouse_x, self.mouse_y, x + w - 11, y + 2, 9, 8) {
+            if point_in(self.mouse_x, self.mouse_y, x + w - 13, y + 3, 10, 9) {
                 self.active_window = ActiveWindow::None;
                 self.focused_field = TextField::None;
                 input.rebinding = None;
                 return;
             }
             // Title bar drag
-            if point_in(self.mouse_x, self.mouse_y, x + 1, y + 1, w - 13, 10) {
+            if point_in(self.mouse_x, self.mouse_y, x + 2, y + 2, w - 16, 11) {
                 self.dragging = true;
                 self.drag_off_x = self.mouse_x - x;
                 self.drag_off_y = self.mouse_y - y;
@@ -757,13 +809,14 @@ impl GuiState {
                 self.draw_misc_keys_window(c, x, y);
             }
             ActiveWindow::About => {
-                self.draw_about_window(c, x, y);
+                self.draw_about_window(c, x, y, w);
             }
             ActiveWindow::Netplay => {
-                c.draw_text(x + 8, y + 20, "LOCAL LIBRETRO FRONTEND", c.pal.text);
-                c.draw_text(x + 8, y + 32, "NETPLAY: NOT ACTIVE", c.pal.text_dim);
-                c.draw_text(x + 8, y + 44, "USE GAME->GET CORES TO", c.pal.text_accent);
-                c.draw_text(x + 8, y + 54, "DOWNLOAD CORES ONLINE.", c.pal.text_accent);
+                c.draw_text(x + 8, y + 22, "LOCAL LIBRETRO FRONTEND", c.pal.text);
+                c.divider(x + 8, y + 32, w - 16);
+                c.draw_text(x + 8, y + 38, "NETPLAY: NOT ACTIVE", c.pal.text_dim);
+                c.draw_text(x + 8, y + 50, "USE GAME->GET CORES TO", c.pal.text_accent);
+                c.draw_text(x + 8, y + 60, "DOWNLOAD CORES ONLINE.", c.pal.text_accent);
             }
             ActiveWindow::None => {}
         }
@@ -783,21 +836,20 @@ impl GuiState {
         core: &Option<LibretroCore>,
         downloader: &CoreDownloader,
     ) {
-        // Active core status line
         let core_label = core
             .as_ref()
             .map(|cr| format!("CORE: {}", cr.info.name.to_uppercase()))
             .unwrap_or_else(|| "CORE: NONE".into());
-        c.draw_text_clipped(x + 6, y + 15, 24, &core_label, c.pal.text_accent);
+        c.draw_text_clipped(x + 6, y + 19, 21, &core_label, c.pal.text_accent);
 
-        // Mode tabs: ROM / CORE / GET
-        let rom_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 92, y + 13, 26, 9);
-        let core_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 64, y + 13, 30, 9);
-        let get_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 32, y + 13, 27, 9);
+        // Mode buttons: ROM / CORE / GET
+        let rom_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 98, y + 17, 28, 11);
+        let core_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 68, y + 17, 32, 11);
+        let get_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 34, y + 17, 28, 11);
 
-        c.draw_button(x + w - 92, y + 13, 26, 9, "ROM", rom_hov, mode == LoadMode::Rom);
-        c.draw_button(x + w - 64, y + 13, 30, 9, "CORE", core_hov, mode == LoadMode::Core);
-        c.draw_button(x + w - 32, y + 13, 27, 9, "GET", get_hov, false);
+        c.draw_button(x + w - 98, y + 17, 28, 11, "ROM", rom_hov, mode == LoadMode::Rom);
+        c.draw_button(x + w - 68, y + 17, 32, 11, "CORE", core_hov, mode == LoadMode::Core);
+        c.draw_button(x + w - 34, y + 17, 28, 11, "GET", get_hov, false);
 
         if rom_hov && self.mouse_clicked && mode != LoadMode::Rom {
             self.open_window(ActiveWindow::Load(LoadMode::Rom), cfg, core.as_ref(), downloader);
@@ -814,22 +866,23 @@ impl GuiState {
 
         // Current path line
         let path_str = self.browser_dir.to_string_lossy().to_uppercase();
-        let max_p = ((w - 12) / 6).max(1) as usize;
+        let max_p = ((w - 14) / 6).max(1) as usize;
         let disp_path = if path_str.chars().count() > max_p {
             let skip = path_str.chars().count() - max_p;
             path_str.chars().skip(skip).collect::<String>()
         } else {
             path_str
         };
-        c.draw_text(x + 6, y + 25, &disp_path, c.pal.text_dim);
+        c.draw_text_flat(x + 6, y + 31, &disp_path, c.pal.text_dim);
 
-        // Two-pane lists: Left = Files, Right = Directories
-        let list_y = y + 34;
-        let list_h = h - 56;
-        let files_w = 136;
+        // Two-pane lists with visual scrollbars
+        let list_y = y + 40;
+        let list_h = h - 62;
+        let files_w = 138;
         let dirs_x = x + 6 + files_w + 4;
         let dirs_w = w - 12 - files_w - 4;
-        let visible_rows = ((list_h - 4) / 8).max(1) as usize;
+        let row_h = 9;
+        let visible_rows = ((list_h - 4) / row_h).max(1) as usize;
 
         c.sunken_box(x + 6, list_y, files_w, list_h, c.pal.list_bg);
         c.sunken_box(dirs_x, list_y, dirs_w, list_h, c.pal.list_bg);
@@ -847,26 +900,26 @@ impl GuiState {
             }
         }
 
-        // Draw files
+        // Files list
         if self.browser_files.is_empty() {
-            c.draw_text(x + 10, list_y + 6, "(NO FILES)", c.pal.text_dim);
+            c.draw_text_flat(x + 11, list_y + 6, "(NO FILES)", c.pal.text_dim);
         } else {
             for row in 0..visible_rows {
                 let idx = self.browser_file_scroll + row;
                 if idx >= self.browser_files.len() {
                     break;
                 }
-                let ry = list_y + 2 + (row as i32) * 8;
+                let ry = list_y + 2 + (row as i32) * row_h;
                 let selected = idx == self.browser_file_sel;
                 if selected {
-                    c.fill_rect(x + 7, ry, files_w - 2, 8, c.pal.list_sel);
+                    c.fill_rect(x + 8, ry, files_w - 10, row_h, c.pal.list_sel);
                 }
                 let col = if selected { c.pal.text_accent } else { c.pal.text };
-                c.draw_text_clipped(x + 9, ry + 1, 21, &self.browser_files[idx], col);
+                c.draw_text_clipped_flat(x + 10, ry + 1, 20, &self.browser_files[idx], col);
 
                 if interactive
                     && self.mouse_clicked
-                    && point_in(self.mouse_x, self.mouse_y, x + 7, ry, files_w - 2, 8)
+                    && point_in(self.mouse_x, self.mouse_y, x + 8, ry, files_w - 10, row_h)
                 {
                     let was_same = self.browser_file_sel == idx;
                     self.browser_file_sel = idx;
@@ -877,23 +930,32 @@ impl GuiState {
                 }
             }
         }
+        c.draw_scrollbar(
+            x + 6 + files_w - 7,
+            list_y + 1,
+            list_h - 2,
+            self.browser_file_scroll,
+            visible_rows,
+            self.browser_files.len(),
+        );
 
-        // Draw directories
+        // Directories list
         for row in 0..visible_rows {
             let idx = self.browser_dir_scroll + row;
             if idx >= self.browser_dirs.len() {
                 break;
             }
-            let ry = list_y + 2 + (row as i32) * 8;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, dirs_x + 1, ry, dirs_w - 2, 8);
+            let ry = list_y + 2 + (row as i32) * row_h;
+            let hov = interactive
+                && point_in(self.mouse_x, self.mouse_y, dirs_x + 2, ry, dirs_w - 10, row_h);
             if hov {
-                c.fill_rect(dirs_x + 1, ry, dirs_w - 2, 8, c.pal.list_sel);
+                c.fill_rect(dirs_x + 2, ry, dirs_w - 10, row_h, c.pal.list_sel);
             }
             let label = format!("[{}]", self.browser_dirs[idx]);
-            c.draw_text_clipped(
-                dirs_x + 3,
+            c.draw_text_clipped_flat(
+                dirs_x + 4,
                 ry + 1,
-                ((dirs_w - 6) / 6).max(1) as usize,
+                ((dirs_w - 14) / 6).max(1) as usize,
                 &label,
                 if hov { c.pal.text_accent } else { c.pal.text_green },
             );
@@ -911,11 +973,19 @@ impl GuiState {
                 return;
             }
         }
+        c.draw_scrollbar(
+            dirs_x + dirs_w - 7,
+            list_y + 1,
+            list_h - 2,
+            self.browser_dir_scroll,
+            visible_rows,
+            self.browser_dirs.len(),
+        );
 
-        // Bottom buttons: LOAD & SCROLL arrows
-        let btn_y = y + h - 16;
-        let load_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 44, 11);
-        c.draw_button(x + 6, btn_y, 44, 11, "LOAD", load_hov, false);
+        // Bottom toolbar
+        let btn_y = y + h - 18;
+        let load_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 46, 12);
+        c.draw_button(x + 6, btn_y, 46, 12, "LOAD", load_hov, false);
         if load_hov && self.mouse_clicked {
             if let Some(fname) = self.browser_files.get(self.browser_file_sel) {
                 let target = self.browser_dir.join(fname);
@@ -923,10 +993,10 @@ impl GuiState {
             }
         }
 
-        let up_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 54, btn_y, 14, 11);
-        let dn_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 70, btn_y, 14, 11);
-        c.draw_button(x + 54, btn_y, 14, 11, "↑", up_hov, false);
-        c.draw_button(x + 70, btn_y, 14, 11, "↓", dn_hov, false);
+        let up_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 56, btn_y, 15, 12);
+        let dn_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 73, btn_y, 15, 12);
+        c.draw_button(x + 56, btn_y, 15, 12, "↑", up_hov, false);
+        c.draw_button(x + 73, btn_y, 15, 12, "↓", dn_hov, false);
         if up_hov && self.mouse_clicked {
             self.browser_file_scroll = self.browser_file_scroll.saturating_sub(4);
         }
@@ -935,8 +1005,8 @@ impl GuiState {
             self.browser_file_scroll = (self.browser_file_scroll + 4).min(max_s);
         }
 
-        let count_txt = format!("{} FILES", self.browser_files.len());
-        c.draw_text(x + 92, btn_y + 3, &count_txt, c.pal.text_dim);
+        let count_txt = format!("{} ITEMS", self.browser_files.len());
+        c.draw_text(x + 94, btn_y + 3, &count_txt, c.pal.text_dim);
     }
 
     fn trigger_load(&mut self, mode: LoadMode, path: PathBuf) {
@@ -964,17 +1034,16 @@ impl GuiState {
         blink: bool,
         downloader: &CoreDownloader,
     ) {
-        // Filter bar + Refresh button
-        c.draw_text(x + 6, y + 17, "FIND:", c.pal.text);
+        c.draw_text(x + 6, y + 20, "FIND:", c.pal.text);
         let inp_x = x + 38;
         let inp_w = w - 92;
-        let inp_hov = interactive && point_in(self.mouse_x, self.mouse_y, inp_x, y + 14, inp_w, 10);
+        let inp_hov = interactive && point_in(self.mouse_x, self.mouse_y, inp_x, y + 17, inp_w, 11);
         if inp_hov && self.mouse_clicked {
             self.focused_field = TextField::DownloaderFilter;
         }
         c.draw_text_input(
             inp_x,
-            y + 14,
+            y + 17,
             inp_w,
             &self.dl_filter,
             self.focused_field == TextField::DownloaderFilter,
@@ -982,13 +1051,12 @@ impl GuiState {
         );
 
         let ref_x = x + w - 50;
-        let ref_hov = interactive && point_in(self.mouse_x, self.mouse_y, ref_x, y + 14, 44, 10);
-        c.draw_button(ref_x, y + 14, 44, 10, "FETCH", ref_hov, false);
+        let ref_hov = interactive && point_in(self.mouse_x, self.mouse_y, ref_x, y + 17, 44, 11);
+        c.draw_button(ref_x, y + 17, 44, 11, "FETCH", ref_hov, false);
         if ref_hov && self.mouse_clicked {
             downloader.fetch_index();
         }
 
-        // Filtered core list
         let all_cores = downloader.cores();
         let filter_up = self.dl_filter.to_uppercase();
         let filtered: Vec<RemoteCore> = all_cores
@@ -1000,9 +1068,10 @@ impl GuiState {
             self.dl_selected = filtered.len().saturating_sub(1);
         }
 
-        let list_y = y + 27;
-        let list_h = h - 64;
-        let visible_rows = ((list_h - 4) / 8).max(1) as usize;
+        let list_y = y + 31;
+        let list_h = h - 70;
+        let row_h = 9;
+        let visible_rows = ((list_h - 4) / row_h).max(1) as usize;
         c.sunken_box(x + 6, list_y, w - 12, list_h, c.pal.list_bg);
 
         if interactive
@@ -1020,7 +1089,7 @@ impl GuiState {
                 DownloadStatus::Error(_) => "ERROR - CLICK FETCH TO RETRY",
                 _ => "NO MATCHING CORES",
             };
-            c.draw_text(x + 10, list_y + 6, msg, c.pal.text_dim);
+            c.draw_text_flat(x + 10, list_y + 6, msg, c.pal.text_dim);
         } else {
             for row in 0..visible_rows {
                 let idx = self.dl_scroll + row;
@@ -1028,19 +1097,19 @@ impl GuiState {
                     break;
                 }
                 let cr = &filtered[idx];
-                let ry = list_y + 2 + (row as i32) * 8;
+                let ry = list_y + 2 + (row as i32) * row_h;
                 let selected = idx == self.dl_selected;
                 if selected {
-                    c.fill_rect(x + 7, ry, w - 14, 8, c.pal.list_sel);
+                    c.fill_rect(x + 8, ry, w - 22, row_h, c.pal.list_sel);
                 }
                 let col = if selected { c.pal.text_accent } else { c.pal.text };
-                c.draw_text_clipped(x + 9, ry + 1, 27, &cr.display_name, col);
+                c.draw_text_clipped_flat(x + 10, ry + 1, 26, &cr.display_name, col);
                 if cr.installed {
-                    c.draw_text(x + w - 32, ry + 1, "[OK]", c.pal.text_green);
+                    c.draw_text_flat(x + w - 38, ry + 1, "[OK]", c.pal.text_green);
                 }
                 if interactive
                     && self.mouse_clicked
-                    && point_in(self.mouse_x, self.mouse_y, x + 7, ry, w - 14, 8)
+                    && point_in(self.mouse_x, self.mouse_y, x + 8, ry, w - 22, row_h)
                 {
                     let was_same = self.dl_selected == idx;
                     self.dl_selected = idx;
@@ -1050,9 +1119,16 @@ impl GuiState {
                 }
             }
         }
+        c.draw_scrollbar(
+            x + w - 13,
+            list_y + 1,
+            list_h - 2,
+            self.dl_scroll,
+            visible_rows,
+            filtered.len(),
+        );
 
-        // Status & Progress bar
-        let st_y = list_y + list_h + 3;
+        let st_y = list_y + list_h + 4;
         match downloader.status() {
             DownloadStatus::Idle => {
                 c.draw_text(x + 6, st_y, "READY - SELECT A CORE", c.pal.text_dim);
@@ -1108,17 +1184,16 @@ impl GuiState {
             }
         }
 
-        // Action buttons
-        let btn_y = y + h - 16;
-        let dl_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 58, 11);
-        let ld_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 68, btn_y, 56, 11);
-        let up_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 36, btn_y, 14, 11);
-        let dn_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 20, btn_y, 14, 11);
+        let btn_y = y + h - 18;
+        let dl_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 60, 12);
+        let ld_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 70, btn_y, 52, 12);
+        let up_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 38, btn_y, 15, 12);
+        let dn_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + w - 21, btn_y, 15, 12);
 
-        c.draw_button(x + 6, btn_y, 58, 11, "DOWNLOAD", dl_hov, false);
-        c.draw_button(x + 68, btn_y, 56, 11, "LOAD", ld_hov, false);
-        c.draw_button(x + w - 36, btn_y, 14, 11, "↑", up_hov, false);
-        c.draw_button(x + w - 20, btn_y, 14, 11, "↓", dn_hov, false);
+        c.draw_button(x + 6, btn_y, 60, 12, "DOWNLOAD", dl_hov, false);
+        c.draw_button(x + 70, btn_y, 52, 12, "LOAD", ld_hov, false);
+        c.draw_button(x + w - 38, btn_y, 15, 12, "↑", up_hov, false);
+        c.draw_button(x + w - 21, btn_y, 15, 12, "↓", dn_hov, false);
 
         if dl_hov && self.mouse_clicked && !downloader.is_busy() {
             if let Some(cr) = filtered.get(self.dl_selected) {
@@ -1151,17 +1226,17 @@ impl GuiState {
         c: &mut Canvas,
         x: i32,
         y: i32,
-        _w: i32,
+        w: i32,
         h: i32,
         interactive: bool,
         core: &Option<LibretroCore>,
     ) {
-        c.draw_text(x + 8, y + 16, "SELECT SAVE STATE SLOT:", c.pal.text);
+        c.draw_text(x + 8, y + 19, "SELECT SAVE STATE SLOT:", c.pal.text);
         for slot in 0u8..10 {
             let col_idx = (slot % 5) as i32;
             let row_idx = (slot / 5) as i32;
             let bx = x + 10 + col_idx * 30;
-            let by = y + 28 + row_idx * 18;
+            let by = y + 31 + row_idx * 18;
             let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 26, 14);
             let exists = core.as_ref().is_some_and(|cr| cr.state_exists(slot));
             let label = if exists {
@@ -1176,11 +1251,12 @@ impl GuiState {
             }
         }
 
-        let by = y + h - 18;
-        let sv_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 10, by, 66, 12);
-        let ld_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 84, by, 66, 12);
-        c.draw_button(x + 10, by, 66, 12, "SAVE STATE", sv_hov, false);
-        c.draw_button(x + 84, by, 66, 12, "LOAD STATE", ld_hov, false);
+        c.divider(x + 8, y + h - 24, w - 16);
+        let by = y + h - 19;
+        let sv_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 10, by, 68, 13);
+        let ld_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 86, by, 68, 13);
+        c.draw_button(x + 10, by, 68, 13, "SAVE STATE", sv_hov, false);
+        c.draw_button(x + 86, by, 68, 13, "LOAD STATE", ld_hov, false);
         if sv_hov && self.mouse_clicked {
             self.pending_actions.push(GuiAction::SaveState(self.state_slot));
         }
@@ -1194,7 +1270,7 @@ impl GuiState {
         c: &mut Canvas,
         x: i32,
         y: i32,
-        _w: i32,
+        w: i32,
         h: i32,
         interactive: bool,
         cfg: &mut Config,
@@ -1202,28 +1278,28 @@ impl GuiState {
     ) {
         if let Some(btn) = input.rebinding {
             let msg = format!("PRESS KEY FOR {}...", btn.label());
-            c.draw_text(x + 8, y + 16, &msg, c.pal.text_accent);
+            c.draw_text(x + 8, y + 19, &msg, c.pal.text_accent);
         } else {
-            c.draw_text(x + 8, y + 16, "CLICK BUTTON TO REBIND:", c.pal.text_dim);
+            c.draw_text(x + 8, y + 19, "CLICK BUTTON TO REBIND:", c.pal.text_dim);
         }
 
         for (i, btn) in JoypadButton::ALL.iter().enumerate() {
             let col = (i / 6) as i32;
             let row = (i % 6) as i32;
             let bx = x + 8 + col * 102;
-            let by = y + 27 + row * 14;
+            let by = y + 30 + row * 15;
             c.draw_text(bx, by + 3, btn.label(), c.pal.text);
             let key_label = if input.rebinding == Some(*btn) {
                 "???".into()
             } else {
                 short_key_label(binding_for(&cfg.keys, *btn))
             };
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx + 42, by, 52, 11);
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx + 42, by, 52, 12);
             c.draw_button(
                 bx + 42,
                 by,
                 52,
-                11,
+                12,
                 &key_label,
                 hov,
                 input.rebinding == Some(*btn),
@@ -1233,9 +1309,10 @@ impl GuiState {
             }
         }
 
-        let def_y = y + h - 16;
-        let def_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, def_y, 64, 11);
-        c.draw_button(x + 8, def_y, 64, 11, "DEFAULTS", def_hov, false);
+        c.divider(x + 8, y + h - 23, w - 16);
+        let def_y = y + h - 18;
+        let def_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, def_y, 64, 12);
+        c.draw_button(x + 8, def_y, 64, 12, "DEFAULTS", def_hov, false);
         if def_hov && self.mouse_clicked {
             cfg.keys = Default::default();
             input.rebinding = None;
@@ -1248,17 +1325,17 @@ impl GuiState {
         c: &mut Canvas,
         x: i32,
         y: i32,
-        _w: i32,
+        w: i32,
         _h: i32,
         interactive: bool,
         cfg: &mut Config,
     ) {
-        c.draw_text(x + 8, y + 16, "WINDOW SCALE:", c.pal.text_dim);
+        c.draw_text(x + 8, y + 19, "WINDOW SCALE:", c.pal.text_dim);
         for (i, sc) in [1u32, 2, 3, 4].iter().enumerate() {
-            let bx = x + 8 + (i as i32) * 30;
-            let by = y + 25;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 26, 11);
-            c.draw_button(bx, by, 26, 11, &format!("{}X", sc), hov, cfg.video.scale == *sc);
+            let bx = x + 8 + (i as i32) * 32;
+            let by = y + 28;
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 28, 12);
+            c.draw_button(bx, by, 28, 12, &format!("{}X", sc), hov, cfg.video.scale == *sc);
             if hov && self.mouse_clicked {
                 cfg.video.scale = *sc;
                 cfg.video.fullscreen = false;
@@ -1266,38 +1343,40 @@ impl GuiState {
             }
         }
 
-        let fs_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 42, 90, 9);
-        c.draw_checkbox(x + 8, y + 42, cfg.video.fullscreen, "FULLSCREEN", fs_hov);
+        let fs_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 45, 90, 9);
+        c.draw_checkbox(x + 8, y + 45, cfg.video.fullscreen, "FULLSCREEN", fs_hov);
         if fs_hov && self.mouse_clicked {
             cfg.video.fullscreen = !cfg.video.fullscreen;
             self.pending_actions.push(GuiAction::ApplyVideo);
         }
 
-        let fps_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 104, y + 42, 74, 9);
-        c.draw_checkbox(x + 104, y + 42, cfg.video.show_fps, "SHOW FPS", fps_hov);
+        let fps_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 106, y + 45, 74, 9);
+        c.draw_checkbox(x + 106, y + 45, cfg.video.show_fps, "SHOW FPS", fps_hov);
         if fps_hov && self.mouse_clicked {
             cfg.video.show_fps = !cfg.video.show_fps;
             self.pending_actions.push(GuiAction::SaveConfig);
         }
 
-        c.draw_text(x + 8, y + 56, "ASPECT RATIO:", c.pal.text_dim);
+        c.divider(x + 8, y + 57, w - 16);
+        c.draw_text(x + 8, y + 62, "ASPECT RATIO:", c.pal.text_dim);
         let aspects = [
             AspectRatio::FourThree,
             AspectRatio::EightSeven,
             AspectRatio::Stretch,
         ];
         for (i, ar) in aspects.iter().enumerate() {
-            let bx = x + 8 + (i as i32) * 60;
-            let by = y + 65;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 56, 11);
-            c.draw_button(bx, by, 56, 11, ar.name(), hov, cfg.video.aspect_ratio == *ar);
+            let bx = x + 8 + (i as i32) * 62;
+            let by = y + 71;
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 58, 12);
+            c.draw_button(bx, by, 58, 12, ar.name(), hov, cfg.video.aspect_ratio == *ar);
             if hov && self.mouse_clicked {
                 cfg.video.aspect_ratio = *ar;
                 self.pending_actions.push(GuiAction::SaveConfig);
             }
         }
 
-        c.draw_text(x + 8, y + 82, "VIDEO FILTER:", c.pal.text_dim);
+        c.divider(x + 8, y + 87, w - 16);
+        c.draw_text(x + 8, y + 92, "VIDEO FILTER:", c.pal.text_dim);
         let filters = [
             VideoFilter::None,
             VideoFilter::Scanlines25,
@@ -1310,9 +1389,9 @@ impl GuiState {
         for (i, flt) in filters.iter().enumerate() {
             let col = (i / 4) as i32;
             let row = (i % 4) as i32;
-            let bx = x + 8 + col * 92;
-            let by = y + 92 + row * 12;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 88, 9);
+            let bx = x + 8 + col * 96;
+            let by = y + 102 + row * 12;
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 92, 9);
             c.draw_checkbox(bx, by, cfg.video.filter == *flt, flt.name(), hov);
             if hov && self.mouse_clicked {
                 cfg.video.filter = *flt;
@@ -1331,17 +1410,18 @@ impl GuiState {
         interactive: bool,
         cfg: &mut Config,
     ) {
-        let en_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 18, 100, 9);
-        c.draw_checkbox(x + 8, y + 18, cfg.sound.enabled, "ENABLE SOUND", en_hov);
+        let en_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 20, 100, 9);
+        c.draw_checkbox(x + 8, y + 20, cfg.sound.enabled, "ENABLE SOUND", en_hov);
         if en_hov && self.mouse_clicked {
             cfg.sound.enabled = !cfg.sound.enabled;
             self.pending_actions.push(GuiAction::ApplyAudio);
         }
 
+        c.divider(x + 8, y + 33, w - 16);
         let vol_txt = format!("VOLUME: {}%", cfg.sound.volume);
-        c.draw_text(x + 8, y + 34, &vol_txt, c.pal.text);
+        c.draw_text(x + 8, y + 39, &vol_txt, c.pal.text);
         let sx = x + 8;
-        let sy = y + 44;
+        let sy = y + 50;
         let sw = w - 16;
         c.draw_slider(sx, sy, sw, cfg.sound.volume as u32, 100, c.pal.text_green);
         if interactive
@@ -1359,28 +1439,29 @@ impl GuiState {
         c: &mut Canvas,
         x: i32,
         y: i32,
-        _w: i32,
+        w: i32,
         _h: i32,
         interactive: bool,
         cfg: &mut Config,
     ) {
-        let th_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 18, 130, 9);
-        c.draw_checkbox(x + 8, y + 18, cfg.speed.throttle, "AUTO FRAME RATE", th_hov);
+        let th_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 20, 130, 9);
+        c.draw_checkbox(x + 8, y + 20, cfg.speed.throttle, "AUTO FRAME RATE", th_hov);
         if th_hov && self.mouse_clicked {
             cfg.speed.throttle = !cfg.speed.throttle;
             self.pending_actions.push(GuiAction::SaveConfig);
         }
 
-        c.draw_text(x + 8, y + 34, "FAST FORWARD SPEED:", c.pal.text_dim);
+        c.divider(x + 8, y + 33, w - 16);
+        c.draw_text(x + 8, y + 39, "FAST FORWARD SPEED:", c.pal.text_dim);
         for (i, mult) in [2u32, 4, 8].iter().enumerate() {
-            let bx = x + 8 + (i as i32) * 36;
-            let by = y + 44;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 30, 11);
+            let bx = x + 8 + (i as i32) * 38;
+            let by = y + 50;
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 32, 12);
             c.draw_button(
                 bx,
                 by,
-                30,
-                11,
+                32,
+                12,
                 &format!("{}X", mult),
                 hov,
                 cfg.speed.fast_forward_multiplier == *mult,
@@ -1402,17 +1483,17 @@ impl GuiState {
         interactive: bool,
         cfg: &mut Config,
     ) {
-        let sram_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 18, 130, 9);
-        c.draw_checkbox(x + 8, y + 18, cfg.speed.auto_save_sram, "AUTO-SAVE SRAM", sram_hov);
+        let sram_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 21, 130, 9);
+        c.draw_checkbox(x + 8, y + 21, cfg.speed.auto_save_sram, "AUTO-SAVE SRAM", sram_hov);
         if sram_hov && self.mouse_clicked {
             cfg.speed.auto_save_sram = !cfg.speed.auto_save_sram;
             self.pending_actions.push(GuiAction::SaveConfig);
         }
 
-        let pf_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 32, 140, 9);
+        let pf_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 36, 140, 9);
         c.draw_checkbox(
             x + 8,
-            y + 32,
+            y + 36,
             cfg.speed.pause_on_focus_loss,
             "PAUSE UNFOCUSED",
             pf_hov,
@@ -1443,22 +1524,22 @@ impl GuiState {
         ];
 
         for (i, (label, tf, val)) in fields.iter().enumerate() {
-            let fy = y + 16 + (i as i32) * 22;
+            let fy = y + 19 + (i as i32) * 23;
             c.draw_text(x + 8, fy, label, c.pal.text_dim);
             let iy = fy + 8;
             let iw = w - 16;
             if interactive
                 && self.mouse_clicked
-                && point_in(self.mouse_x, self.mouse_y, x + 8, iy, iw, 10)
+                && point_in(self.mouse_x, self.mouse_y, x + 8, iy, iw, 11)
             {
                 self.focused_field = *tf;
             }
             c.draw_text_input(x + 8, iy, iw, val, self.focused_field == *tf, blink);
         }
 
-        let btn_y = y + h - 16;
-        let sv_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, btn_y, 64, 11);
-        c.draw_button(x + 8, btn_y, 64, 11, "SAVE CFG", sv_hov, false);
+        let btn_y = y + h - 18;
+        let sv_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, btn_y, 64, 12);
+        c.draw_button(x + 8, btn_y, 64, 12, "SAVE CFG", sv_hov, false);
         if sv_hov && self.mouse_clicked {
             cfg.ensure_dirs();
             self.pending_actions.push(GuiAction::SaveConfig);
@@ -1478,41 +1559,41 @@ impl GuiState {
         blink: bool,
         core: &mut Option<LibretroCore>,
     ) {
-        c.draw_text(x + 8, y + 16, "ENTER CODE:", c.pal.text_dim);
+        c.draw_text(x + 8, y + 19, "ENTER CODE:", c.pal.text_dim);
         if interactive
             && self.mouse_clicked
-            && point_in(self.mouse_x, self.mouse_y, x + 8, y + 24, w - 16, 10)
+            && point_in(self.mouse_x, self.mouse_y, x + 8, y + 27, w - 16, 11)
         {
             self.focused_field = TextField::CheatCode;
         }
         c.draw_text_input(
             x + 8,
-            y + 24,
+            y + 27,
             w - 16,
             &self.cheat_code,
             self.focused_field == TextField::CheatCode,
             blink,
         );
 
-        c.draw_text(x + 8, y + 38, "DESCRIPTION:", c.pal.text_dim);
+        c.draw_text(x + 8, y + 42, "DESCRIPTION:", c.pal.text_dim);
         if interactive
             && self.mouse_clicked
-            && point_in(self.mouse_x, self.mouse_y, x + 8, y + 46, w - 16, 10)
+            && point_in(self.mouse_x, self.mouse_y, x + 8, y + 50, w - 16, 11)
         {
             self.focused_field = TextField::CheatDesc;
         }
         c.draw_text_input(
             x + 8,
-            y + 46,
+            y + 50,
             w - 16,
             &self.cheat_desc,
             self.focused_field == TextField::CheatDesc,
             blink,
         );
 
-        let btn_y = y + h - 16;
-        let add_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, btn_y, 44, 11);
-        c.draw_button(x + 8, btn_y, 44, 11, "ADD", add_hov, false);
+        let btn_y = y + h - 18;
+        let add_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, btn_y, 48, 12);
+        c.draw_button(x + 8, btn_y, 48, 12, "ADD", add_hov, false);
         if add_hov && self.mouse_clicked && !self.cheat_code.trim().is_empty() {
             if let Some(cr) = core.as_mut() {
                 let code = self.cheat_code.trim().to_uppercase();
@@ -1541,30 +1622,31 @@ impl GuiState {
         interactive: bool,
         core: &mut Option<LibretroCore>,
     ) {
-        let list_y = y + 16;
-        let list_h = h - 38;
+        let list_y = y + 19;
+        let list_h = h - 42;
         c.sunken_box(x + 6, list_y, w - 12, list_h, c.pal.list_bg);
 
         let count = core.as_ref().map(|cr| cr.cheats.len()).unwrap_or(0);
         if count == 0 {
-            c.draw_text(x + 10, list_y + 6, "NO CHEATS LOADED", c.pal.text_dim);
+            c.draw_text_flat(x + 10, list_y + 6, "NO CHEATS LOADED", c.pal.text_dim);
         } else if let Some(cr) = core.as_mut() {
-            let visible_rows = ((list_h - 4) / 8).max(1) as usize;
+            let row_h = 9;
+            let visible_rows = ((list_h - 4) / row_h).max(1) as usize;
             for row in 0..visible_rows {
                 let idx = self.cheat_scroll + row;
                 if idx >= cr.cheats.len() {
                     break;
                 }
-                let ry = list_y + 2 + (row as i32) * 8;
+                let ry = list_y + 2 + (row as i32) * row_h;
                 let selected = idx == self.cheat_sel;
                 if selected {
-                    c.fill_rect(x + 7, ry, w - 14, 8, c.pal.list_sel);
+                    c.fill_rect(x + 8, ry, w - 16, row_h, c.pal.list_sel);
                 }
                 let ch = &cr.cheats[idx];
                 let tag = if ch.enabled { "[ON] " } else { "[OFF]" };
                 let line = format!("{} {}", tag, ch.description);
-                c.draw_text_clipped(
-                    x + 9,
+                c.draw_text_clipped_flat(
+                    x + 10,
                     ry + 1,
                     28,
                     &line,
@@ -1572,17 +1654,17 @@ impl GuiState {
                 );
                 if interactive
                     && self.mouse_clicked
-                    && point_in(self.mouse_x, self.mouse_y, x + 7, ry, w - 14, 8)
+                    && point_in(self.mouse_x, self.mouse_y, x + 8, ry, w - 16, row_h)
                 {
                     self.cheat_sel = idx;
                 }
             }
 
-            let btn_y = y + h - 16;
-            let tog_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 52, 11);
-            let del_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 62, btn_y, 44, 11);
-            c.draw_button(x + 6, btn_y, 52, 11, "TOGGLE", tog_hov, false);
-            c.draw_button(x + 62, btn_y, 44, 11, "REMOVE", del_hov, false);
+            let btn_y = y + h - 18;
+            let tog_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 54, 12);
+            let del_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 64, btn_y, 48, 12);
+            c.draw_button(x + 6, btn_y, 54, 12, "TOGGLE", tog_hov, false);
+            c.draw_button(x + 64, btn_y, 48, 12, "REMOVE", del_hov, false);
             if tog_hov && self.mouse_clicked {
                 cr.toggle_cheat(self.cheat_sel);
             }
@@ -1605,7 +1687,7 @@ impl GuiState {
         interactive: bool,
         cfg: &mut Config,
     ) {
-        c.draw_text(x + 8, y + 15, "BG EFFECT:", c.pal.text_dim);
+        c.draw_text(x + 8, y + 18, "BG EFFECT:", c.pal.text_dim);
         let effects = [
             GuiEffect::Snow,
             GuiEffect::Water,
@@ -1614,26 +1696,25 @@ impl GuiState {
             GuiEffect::None,
         ];
         for (i, fx) in effects.iter().enumerate() {
-            let bx = x + 8 + (i as i32) * 38;
-            let by = y + 23;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 35, 10);
-            c.draw_button(bx, by, 35, 10, fx.name(), hov, cfg.gui.effect == *fx);
+            let bx = x + 8 + (i as i32) * 39;
+            let by = y + 27;
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 36, 11);
+            c.draw_button(bx, by, 36, 11, fx.name(), hov, cfg.gui.effect == *fx);
             if hov && self.mouse_clicked {
                 cfg.gui.effect = *fx;
                 self.pending_actions.push(GuiAction::SaveConfig);
             }
         }
 
-        // Checkboxes
-        let c1 = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 38, 72, 9);
-        let c2 = interactive && point_in(self.mouse_x, self.mouse_y, x + 100, y + 38, 92, 9);
-        let c3 = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 49, 90, 9);
-        let c4 = interactive && point_in(self.mouse_x, self.mouse_y, x + 100, y + 49, 86, 9);
+        let c1 = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 43, 76, 9);
+        let c2 = interactive && point_in(self.mouse_x, self.mouse_y, x + 104, y + 43, 94, 9);
+        let c3 = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 55, 92, 9);
+        let c4 = interactive && point_in(self.mouse_x, self.mouse_y, x + 104, y + 55, 88, 9);
 
-        c.draw_checkbox(x + 8, y + 38, cfg.gui.shadow, "SHADOW", c1);
-        c.draw_checkbox(x + 100, y + 38, cfg.gui.transparent, "TRANSPARENT", c2);
-        c.draw_checkbox(x + 8, y + 49, cfg.gui.custom_cursor, "PIXEL CURSOR", c3);
-        c.draw_checkbox(x + 100, y + 49, cfg.gui.show_clock, "SHOW CLOCK", c4);
+        c.draw_checkbox(x + 8, y + 43, cfg.gui.shadow, "SHADOW", c1);
+        c.draw_checkbox(x + 104, y + 43, cfg.gui.transparent, "TRANSPARENT", c2);
+        c.draw_checkbox(x + 8, y + 55, cfg.gui.custom_cursor, "PIXEL CURSOR", c3);
+        c.draw_checkbox(x + 104, y + 55, cfg.gui.show_clock, "SHOW CLOCK", c4);
 
         if c1 && self.mouse_clicked {
             cfg.gui.shadow = !cfg.gui.shadow;
@@ -1652,16 +1733,16 @@ impl GuiState {
             self.pending_actions.push(GuiAction::SaveConfig);
         }
 
-        // Classic RGB color sliders
-        c.draw_text(x + 8, y + 64, "WINDOW COLOR (R/G/B):", c.pal.text_dim);
+        c.divider(x + 8, y + 67, w - 16);
+        c.draw_text(x + 8, y + 72, "WINDOW COLOR (R/G/B):", c.pal.text_dim);
         let sw = w - 34;
         let sliders = [
-            ("R", y + 73, cfg.gui.win_r, 0x00E8_4848),
-            ("G", y + 83, cfg.gui.win_g, 0x0048_E858),
-            ("B", y + 93, cfg.gui.win_b, 0x0058_88FF),
+            ("R", y + 81, cfg.gui.win_r, 0x00E8_4848),
+            ("G", y + 91, cfg.gui.win_g, 0x0048_E858),
+            ("B", y + 101, cfg.gui.win_b, 0x0058_88FF),
         ];
         for (idx, (lbl, sy, val, col)) in sliders.iter().enumerate() {
-            c.draw_text(x + 8, *sy + 1, lbl, c.pal.text);
+            c.draw_text(x + 8, *sy, lbl, c.pal.text);
             c.draw_slider(x + 18, *sy, sw, *val as u32, 31, *col);
             if interactive
                 && self.mouse_down
@@ -1676,14 +1757,14 @@ impl GuiState {
             }
         }
 
-        c.draw_text(x + 8, y + 106, "BG COLOR (R/G/B):", c.pal.text_dim);
+        c.draw_text(x + 8, y + 114, "BG COLOR (R/G/B):", c.pal.text_dim);
         let bg_sliders = [
-            ("R", y + 115, cfg.gui.bg_r, 0x00E8_4848),
-            ("G", y + 125, cfg.gui.bg_g, 0x0048_E858),
-            ("B", y + 135, cfg.gui.bg_b, 0x0058_88FF),
+            ("R", y + 123, cfg.gui.bg_r, 0x00E8_4848),
+            ("G", y + 133, cfg.gui.bg_g, 0x0048_E858),
+            ("B", y + 143, cfg.gui.bg_b, 0x0058_88FF),
         ];
         for (idx, (lbl, sy, val, col)) in bg_sliders.iter().enumerate() {
-            c.draw_text(x + 8, *sy + 1, lbl, c.pal.text);
+            c.draw_text(x + 8, *sy, lbl, c.pal.text);
             c.draw_slider(x + 18, *sy, sw, *val as u32, 31, *col);
             if interactive
                 && self.mouse_down
@@ -1698,9 +1779,9 @@ impl GuiState {
             }
         }
 
-        let rst_y = y + h - 16;
-        let rst_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, rst_y, 58, 11);
-        c.draw_button(x + 8, rst_y, 58, 11, "DEFAULTS", rst_hov, false);
+        let rst_y = y + h - 18;
+        let rst_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, rst_y, 60, 12);
+        c.draw_button(x + 8, rst_y, 60, 12, "DEFAULTS", rst_hov, false);
         if rst_hov && self.mouse_clicked {
             cfg.gui = Default::default();
             self.pending_actions.push(GuiAction::SaveConfig);
@@ -1712,37 +1793,38 @@ impl GuiState {
         c: &mut Canvas,
         x: i32,
         y: i32,
-        _w: i32,
+        w: i32,
         _h: i32,
         core: &Option<LibretroCore>,
     ) {
         if let Some(cr) = core {
             let exts = cr.info.valid_extensions.join(" ").to_uppercase();
-            c.draw_text_clipped(x + 8, y + 16, 30, &format!("NAME: {}", cr.info.name), c.pal.text_accent);
-            c.draw_text_clipped(x + 8, y + 26, 30, &format!("VER:  {}", cr.info.version), c.pal.text);
+            c.draw_text_clipped(x + 8, y + 20, 30, &format!("NAME: {}", cr.info.name), c.pal.text_accent);
+            c.draw_text_clipped(x + 8, y + 31, 30, &format!("VER:  {}", cr.info.version), c.pal.text);
+            c.divider(x + 8, y + 41, w - 16);
             c.draw_text(
                 x + 8,
-                y + 36,
+                y + 46,
                 &format!("RES:  {}X{}", cr.info.base_width, cr.info.base_height),
                 c.pal.text,
             );
             c.draw_text(
                 x + 8,
-                y + 46,
+                y + 57,
                 &format!("FPS:  {:.2}", cr.info.fps),
                 c.pal.text,
             );
             c.draw_text(
                 x + 8,
-                y + 56,
+                y + 68,
                 &format!("AUDIO:{:.0} HZ", cr.info.sample_rate),
                 c.pal.text,
             );
-            c.draw_text_clipped(x + 8, y + 68, 30, &format!("EXTS: {}", exts), c.pal.text_dim);
+            c.draw_text_clipped(x + 8, y + 79, 30, &format!("EXTS: {}", exts), c.pal.text_dim);
         } else {
-            c.draw_text(x + 8, y + 20, "NO LIBRETRO CORE LOADED.", c.pal.text_dim);
-            c.draw_text(x + 8, y + 32, "USE GAME->LOAD CORE OR", c.pal.text);
-            c.draw_text(x + 8, y + 42, "GAME->GET CORES.", c.pal.text);
+            c.draw_text(x + 8, y + 22, "NO LIBRETRO CORE LOADED.", c.pal.text_dim);
+            c.draw_text(x + 8, y + 36, "USE GAME->LOAD CORE OR", c.pal.text);
+            c.draw_text(x + 8, y + 47, "GAME->GET CORES.", c.pal.text);
         }
     }
 
@@ -1757,18 +1839,19 @@ impl GuiState {
         core: &mut Option<LibretroCore>,
     ) {
         let Some(cr) = core.as_mut() else {
-            c.draw_text(x + 8, y + 20, "NO CORE LOADED.", c.pal.text_dim);
+            c.draw_text(x + 8, y + 22, "NO CORE LOADED.", c.pal.text_dim);
             return;
         };
         let opts = cr.options();
         if opts.is_empty() {
-            c.draw_text(x + 8, y + 20, "CORE HAS NO OPTIONS.", c.pal.text_dim);
+            c.draw_text(x + 8, y + 22, "CORE HAS NO OPTIONS.", c.pal.text_dim);
             return;
         }
 
-        let list_y = y + 16;
-        let list_h = h - 34;
-        let visible_rows = ((list_h - 4) / 10).max(1) as usize;
+        let list_y = y + 19;
+        let list_h = h - 40;
+        let row_h = 10;
+        let visible_rows = ((list_h - 4) / row_h).max(1) as usize;
         c.sunken_box(x + 6, list_y, w - 12, list_h, c.pal.list_bg);
 
         if interactive
@@ -1786,25 +1869,33 @@ impl GuiState {
                 break;
             }
             let opt = &opts[idx];
-            let ry = list_y + 2 + (row as i32) * 10;
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 7, ry, w - 14, 9);
+            let ry = list_y + 2 + (row as i32) * row_h;
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, ry, w - 22, row_h);
             if hov {
-                c.fill_rect(x + 7, ry, w - 14, 9, c.pal.list_sel);
+                c.fill_rect(x + 8, ry, w - 22, row_h, c.pal.list_sel);
             }
-            c.draw_text_clipped(x + 9, ry + 2, 20, &opt.description, c.pal.text);
+            c.draw_text_clipped_flat(x + 10, ry + 2, 20, &opt.description, c.pal.text);
             let val = opt.values.get(opt.selected).map(|s| s.as_str()).unwrap_or("");
-            c.draw_text_clipped(x + w - 76, ry + 2, 11, val, c.pal.text_accent);
+            c.draw_text_clipped_flat(x + w - 82, ry + 2, 11, val, c.pal.text_accent);
 
             if hov && self.mouse_clicked {
                 cr.cycle_option(idx, 1);
             }
         }
+        c.draw_scrollbar(
+            x + w - 13,
+            list_y + 1,
+            list_h - 2,
+            self.core_opt_scroll,
+            visible_rows,
+            opts.len(),
+        );
 
-        let btn_y = y + h - 15;
-        let up_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 16, 10);
-        let dn_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 24, btn_y, 16, 10);
-        c.draw_button(x + 6, btn_y, 16, 10, "↑", up_hov, false);
-        c.draw_button(x + 24, btn_y, 16, 10, "↓", dn_hov, false);
+        let btn_y = y + h - 17;
+        let up_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 6, btn_y, 16, 11);
+        let dn_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 24, btn_y, 16, 11);
+        c.draw_button(x + 6, btn_y, 16, 11, "↑", up_hov, false);
+        c.draw_button(x + 24, btn_y, 16, 11, "↓", dn_hov, false);
         c.draw_text(x + 46, btn_y + 3, "CLICK ITEM TO CYCLE", c.pal.text_dim);
         if up_hov && self.mouse_clicked {
             self.core_opt_scroll = self.core_opt_scroll.saturating_sub(4);
@@ -1826,38 +1917,39 @@ impl GuiState {
             "ALT+ENTER FULLSCREEN",
         ];
         for (i, line) in lines.iter().enumerate() {
-            c.draw_text(x + 8, y + 18 + (i as i32) * 10, line, c.pal.text);
+            c.draw_text(x + 8, y + 21 + (i as i32) * 11, line, c.pal.text);
         }
     }
 
-    fn draw_about_window(&self, c: &mut Canvas, x: i32, y: i32) {
-        c.draw_text(x + 8, y + 18, "ZEMU V0.1.0", c.pal.text_accent);
-        c.draw_text(x + 8, y + 30, "RETRO 16-BIT LIBRETRO", c.pal.text);
-        c.draw_text(x + 8, y + 40, "FRONTEND IN RUST+WINIT", c.pal.text);
-        c.draw_text(x + 8, y + 54, "BUILT-IN CORE DOWNLOADER", c.pal.text_green);
-        c.draw_text(x + 8, y + 66, "PRESS ESC TO TOGGLE GUI", c.pal.text_dim);
+    fn draw_about_window(&self, c: &mut Canvas, x: i32, y: i32, w: i32) {
+        c.draw_text(x + 8, y + 21, "ZEMU V0.1.0", c.pal.text_accent);
+        c.divider(x + 8, y + 31, w - 16);
+        c.draw_text(x + 8, y + 37, "RETRO 16-BIT LIBRETRO", c.pal.text);
+        c.draw_text(x + 8, y + 48, "FRONTEND IN RUST+WINIT", c.pal.text);
+        c.draw_text(x + 8, y + 61, "BUILT-IN CORE DOWNLOADER", c.pal.text_green);
+        c.draw_text(x + 8, y + 73, "PRESS ESC TO TOGGLE GUI", c.pal.text_dim);
     }
 }
 
 fn window_size(win: ActiveWindow) -> (i32, i32) {
     match win {
-        ActiveWindow::Load(_) => (234, 174),
-        ActiveWindow::CoreDownloader => (234, 176),
-        ActiveWindow::PickState => (168, 92),
-        ActiveWindow::ConfigInput => (214, 134),
-        ActiveWindow::ConfigVideo => (196, 148),
-        ActiveWindow::ConfigSound => (176, 66),
-        ActiveWindow::ConfigSpeed => (164, 68),
-        ActiveWindow::ConfigOptions => (168, 56),
-        ActiveWindow::ConfigPaths => (224, 126),
-        ActiveWindow::CheatAdd => (188, 82),
-        ActiveWindow::CheatBrowse => (208, 126),
-        ActiveWindow::GuiOpt => (206, 166),
-        ActiveWindow::CoreInfo => (198, 90),
-        ActiveWindow::CoreOptions => (224, 150),
-        ActiveWindow::MiscKeys => (176, 98),
-        ActiveWindow::About => (174, 84),
-        ActiveWindow::Netplay => (176, 72),
+        ActiveWindow::Load(_) => (238, 182),
+        ActiveWindow::CoreDownloader => (238, 184),
+        ActiveWindow::PickState => (172, 98),
+        ActiveWindow::ConfigInput => (216, 146),
+        ActiveWindow::ConfigVideo => (206, 160),
+        ActiveWindow::ConfigSound => (180, 72),
+        ActiveWindow::ConfigSpeed => (168, 74),
+        ActiveWindow::ConfigOptions => (172, 60),
+        ActiveWindow::ConfigPaths => (228, 134),
+        ActiveWindow::CheatAdd => (192, 88),
+        ActiveWindow::CheatBrowse => (212, 132),
+        ActiveWindow::GuiOpt => (212, 176),
+        ActiveWindow::CoreInfo => (204, 96),
+        ActiveWindow::CoreOptions => (228, 156),
+        ActiveWindow::MiscKeys => (180, 106),
+        ActiveWindow::About => (178, 92),
+        ActiveWindow::Netplay => (180, 78),
         ActiveWindow::None => (0, 0),
     }
 }
