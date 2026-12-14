@@ -585,47 +585,30 @@ impl GuiState {
         downloader: &CoreDownloader,
     ) {
         let bar_w = self.gui_w as i32;
-        let alpha = if cfg.gui.transparent { 236 } else { 256 };
-        c.fill_vgrad(0, 0, bar_w, 14, c.pal.bar_top, c.pal.bar_bot, alpha);
-        c.hline(0, 0, bar_w, c.pal.win_hi);
-        c.hline(0, 12, bar_w, c.pal.win_lo);
-        c.hline(0, 13, bar_w, c.pal.outer_border);
+        if c.shadow {
+            c.fill_rect_alpha(0, 14, bar_w, 4, 0x0000_0000, 92);
+        }
+        c.fill_vgrad(0, 0, bar_w, 14, c.pal.bar_top, c.pal.bar_bot, 256);
+        c.hline(0, 0, bar_w, 0x0040_84FF);
+        c.hline(0, 13, bar_w, 0x0000_0E50);
 
         // Keep the topbar items centered in the middle 256px band when in widescreen
         let ox = ((bar_w - BASE_GUI_W as i32) / 2).max(0);
 
         let items: [(TopMenu, &str, i32, i32); 6] = [
-            (TopMenu::Quick, "↓", ox + 2, 12),
-            (TopMenu::Game, "GAME", ox + 16, 30),
-            (TopMenu::Config, "CONFIG", ox + 48, 42),
-            (TopMenu::Cheat, "CHEAT", ox + 92, 36),
-            (TopMenu::Netplay, "NETPLAY", ox + 130, 48),
-            (TopMenu::Misc, "MISC", ox + 180, 30),
+            (TopMenu::Quick, "↓", ox + 2, 11),
+            (TopMenu::Game, "GAME", ox + 15, 31),
+            (TopMenu::Config, "CONFIG", ox + 49, 43),
+            (TopMenu::Cheat, "CHEAT", ox + 95, 37),
+            (TopMenu::Netplay, "NETPLAY", ox + 135, 49),
+            (TopMenu::Misc, "MISC", ox + 187, 31),
         ];
 
         let mut clicked_menu_bar = false;
         for (menu, label, x, w) in items {
-            let hovered = point_in(self.mouse_x, self.mouse_y, x, 1, w, 11);
+            let hovered = point_in(self.mouse_x, self.mouse_y, x, 2, w, 10);
             let is_open = self.open_menu == Some(menu);
-            if hovered || is_open {
-                c.fill_vgrad(
-                    x,
-                    1,
-                    w,
-                    11,
-                    c.pal.btn_hover_top,
-                    c.pal.btn_hover_bot,
-                    256,
-                );
-                c.rect_outline(x, 1, w, 11, c.pal.outer_border);
-                c.hline(x + 1, 2, w - 2, c.pal.win_hi);
-            }
-            let col = if hovered || is_open {
-                c.pal.text_accent
-            } else {
-                c.pal.text
-            };
-            c.draw_text(x + 3, 4, label, col);
+            c.draw_menu_button(x, 2, w, 10, label, hovered, is_open);
 
             if hovered && self.mouse_clicked {
                 clicked_menu_bar = true;
@@ -644,8 +627,16 @@ impl GuiState {
             }
         }
 
-        // Clock on right side of the centered 256px topbar band
-        if cfg.gui.show_clock {
+        // Right-side classic grey [X] quit button on the topbar
+        let qx = ox + BASE_GUI_W as i32 - 12;
+        let q_hov = point_in(self.mouse_x, self.mouse_y, qx, 2, 10, 10);
+        c.draw_menu_button(qx, 2, 10, 10, "X", q_hov, false);
+        if q_hov && self.mouse_clicked {
+            self.pending_actions.push(GuiAction::Quit);
+        }
+
+        // Clock right beside the [X] button if enabled and there is room
+        if cfg.gui.show_clock && bar_w > BASE_GUI_W as i32 + 44 {
             let secs = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -653,20 +644,19 @@ impl GuiState {
             let mins = (secs / 60) % 60;
             let hrs = (secs / 3600) % 24;
             let clock = format!("{:02}:{:02}", hrs, mins);
-            c.draw_text(ox + BASE_GUI_W as i32 - 33, 4, &clock, c.pal.text_dim);
+            c.draw_text(bar_w - 34, 4, &clock, c.pal.text);
         }
 
-        // Draw open dropdown
+        // Draw open dropdown (classic grey panel + magenta selection highlight!)
         if let Some(menu) = self.open_menu {
             let (dx, entries): (i32, Vec<MenuItem>) = match menu {
                 TopMenu::Game => (
-                    ox + 16,
+                    ox + 15,
                     vec![
-                        MenuItem::Entry("LOAD ROM", 1),
+                        MenuItem::Entry("LOAD", 1),
                         MenuItem::Entry("LOAD CORE", 2),
                         MenuItem::Entry("GET CORES", 3),
-                        MenuItem::Sep,
-                        MenuItem::Entry("RUN", 4),
+                        MenuItem::Entry("RUN  [ESC]", 4),
                         MenuItem::Entry("RESET", 5),
                         MenuItem::Sep,
                         MenuItem::Entry("SAVE STATE", 6),
@@ -677,7 +667,7 @@ impl GuiState {
                     ],
                 ),
                 TopMenu::Config => (
-                    ox + 48,
+                    ox + 49,
                     vec![
                         MenuItem::Entry("INPUT", 10),
                         MenuItem::Sep,
@@ -690,15 +680,15 @@ impl GuiState {
                     ],
                 ),
                 TopMenu::Cheat => (
-                    ox + 92,
+                    ox + 95,
                     vec![
                         MenuItem::Entry("ADD CODE", 20),
                         MenuItem::Entry("BROWSE", 21),
                     ],
                 ),
-                TopMenu::Netplay => (ox + 130, vec![MenuItem::Entry("INTERNET", 30)]),
+                TopMenu::Netplay => (ox + 135, vec![MenuItem::Entry("INTERNET", 30)]),
                 TopMenu::Misc => (
-                    (ox + 172).min(bar_w - 82),
+                    (ox + 174).min(bar_w - 82),
                     vec![
                         MenuItem::Entry("CORE INFO", 40),
                         MenuItem::Entry("CORE OPT", 41),
@@ -713,7 +703,7 @@ impl GuiState {
             };
 
             if !entries.is_empty() {
-                let dw = 80;
+                let dw = 78;
                 let mut dh = 6;
                 for it in &entries {
                     dh += match it {
@@ -721,27 +711,23 @@ impl GuiState {
                         MenuItem::Sep => 4,
                     };
                 }
-                let dy = 13;
-                if c.shadow {
-                    c.fill_rect_alpha(dx + 3, dy + 3, dw, dh, 0x0000_0000, 108);
-                }
-                c.panel_box(dx, dy, dw, dh, true);
+                let dy = 14;
+                c.draw_dropdown_panel(dx, dy, dw, dh);
 
                 let mut clicked_item = false;
                 let mut cy = dy + 3;
                 for it in &entries {
                     match it {
                         MenuItem::Sep => {
-                            c.divider(dx + 4, cy + 1, dw - 8);
+                            c.menu_divider(dx + 3, cy + 1, dw - 6);
                             cy += 4;
                         }
                         MenuItem::Entry(label, id) => {
-                            let hov = point_in(self.mouse_x, self.mouse_y, dx + 3, cy, dw - 6, 10);
+                            let hov = point_in(self.mouse_x, self.mouse_y, dx + 2, cy, dw - 4, 10);
                             if hov {
-                                c.fill_rect(dx + 3, cy, dw - 6, 10, c.pal.list_sel);
+                                c.fill_rect(dx + 2, cy, dw - 4, 10, c.pal.list_sel);
                             }
-                            let col = if hov { c.pal.text_accent } else { c.pal.text };
-                            c.draw_text(dx + 7, cy + 2, label, col);
+                            c.draw_text(dx + 6, cy + 2, label, c.pal.text);
 
                             if hov && self.mouse_clicked {
                                 clicked_item = true;
@@ -902,7 +888,7 @@ impl GuiState {
 
         if interactive && self.mouse_clicked {
             // Close button [X]
-            if point_in(self.mouse_x, self.mouse_y, x + w - 13, y + 3, 10, 9) {
+            if point_in(self.mouse_x, self.mouse_y, x + w - 11, y + 2, 9, 9) {
                 return true;
             }
             // Bottom-right resize grip (10x10 corner hit area)
@@ -1080,7 +1066,7 @@ impl GuiState {
                 if selected {
                     c.fill_rect(x + 8, ry, files_w - 14, row_h, c.pal.list_sel);
                 }
-                let col = if selected { c.pal.text_accent } else { c.pal.text };
+                let col = c.pal.text_green;
                 c.draw_text_clipped_flat(x + 10, ry + 1, file_max_chars, &self.browser_files[idx], col);
 
                 if interactive
@@ -1130,7 +1116,7 @@ impl GuiState {
                 ry + 1,
                 dir_max_chars,
                 &label,
-                if hov { c.pal.text_accent } else { c.pal.text_green },
+                c.pal.text_green,
             );
 
             if hov && self.mouse_clicked {
@@ -1463,34 +1449,26 @@ impl GuiState {
         cfg: &mut Config,
         input: &mut InputState,
     ) {
-        if let Some(btn) = input.rebinding {
-            let msg = format!("PRESS KEY FOR {}...", btn.label());
-            c.draw_text(x + 8, y + 19, &msg, c.pal.text_accent);
-        } else {
-            c.draw_text(x + 8, y + 19, "CLICK BUTTON TO REBIND:", c.pal.text_dim);
-        }
+        c.draw_text(x + 8, y + 18, "KEYS:", c.pal.text);
 
         for (i, btn) in JoypadButton::ALL.iter().enumerate() {
             let col = (i / 6) as i32;
             let row = (i % 6) as i32;
             let bx = x + 8 + col * 102;
-            let by = y + 30 + row * 15;
+            let by = y + 29 + row * 15;
             c.draw_text(bx, by + 3, btn.label(), c.pal.text);
             let key_label = if input.rebinding == Some(*btn) {
-                "???".into()
+                "---".into()
             } else {
                 short_key_label(binding_for(&cfg.keys, *btn))
             };
-            let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx + 42, by, 52, 12);
-            c.draw_button(
-                bx + 42,
-                by,
-                52,
-                12,
-                &key_label,
-                hov,
-                input.rebinding == Some(*btn),
-            );
+            let kx = bx + 42;
+            let hov = interactive && point_in(self.mouse_x, self.mouse_y, kx, by, 52, 11);
+            c.fill_rect(kx, by, 52, 11, c.pal.input_bg);
+            if hov {
+                c.rect_outline(kx, by, 52, 11, c.pal.list_sel);
+            }
+            c.draw_text_clipped_flat(kx + 4, by + 3, 7, &key_label, c.pal.text_green);
             if hov && self.mouse_clicked {
                 input.rebinding = Some(*btn);
             }
@@ -1504,6 +1482,19 @@ impl GuiState {
             cfg.keys = Default::default();
             input.rebinding = None;
             self.pending_actions.push(GuiAction::SaveConfig);
+        }
+
+        // Classic deep-navy floating prompt modal when waiting for key capture
+        if let Some(btn) = input.rebinding {
+            let pw = 148;
+            let ph = 38;
+            let px = x + (w - pw) / 2;
+            let py = y + (h - ph) / 2;
+            c.fill_rect(px, py, pw, ph, 0x0000_0048);
+            c.rect_outline(px, py, pw, ph, c.pal.win_hi);
+            c.draw_text_flat(px + 6, py + 6, &format!("ENTER KEY FOR {}", btn.label()), c.pal.text);
+            c.draw_text_flat(px + 6, py + 16, "OR BUTTON TO USE", c.pal.text);
+            c.draw_text_flat(px + 6, py + 26, "(ESC TO CANCEL)", c.pal.text_dim);
         }
     }
 
