@@ -6,7 +6,6 @@ use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct CoreOption {
@@ -180,30 +179,10 @@ impl CallbackState {
 }
 
 static CB_STATE: OnceLock<Mutex<CallbackState>> = OnceLock::new();
-static START_TIME: OnceLock<Instant> = OnceLock::new();
 
 fn cb_state() -> &'static Mutex<CallbackState> {
     CB_STATE.get_or_init(|| Mutex::new(CallbackState::default()))
 }
-
-unsafe extern "C" fn cb_log_noop(_level: c_int, _fmt: *const c_char) {}
-
-unsafe extern "C" fn cb_perf_get_time_usec() -> i64 {
-    let start = START_TIME.get_or_init(Instant::now);
-    start.elapsed().as_micros() as i64
-}
-
-unsafe extern "C" fn cb_perf_get_cpu_features() -> u64 {
-    0
-}
-
-unsafe extern "C" fn cb_perf_get_counter() -> u64 {
-    let start = START_TIME.get_or_init(Instant::now);
-    start.elapsed().as_nanos() as u64
-}
-
-unsafe extern "C" fn cb_perf_noop_ptr(_counter: *mut c_void) {}
-unsafe extern "C" fn cb_perf_noop() {}
 
 unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
     let Ok(mut st) = cb_state().lock() else {
@@ -251,24 +230,12 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
                     .push("CORE REQUIRES OPENGL HW RENDER".into());
                 false
             }
-            RETRO_ENVIRONMENT_GET_LOG_INTERFACE => ffi::write_out(
-                data,
-                retro_log_callback {
-                    log: Some(cb_log_noop),
-                },
-            ),
-            RETRO_ENVIRONMENT_GET_PERF_INTERFACE => ffi::write_out(
-                data,
-                retro_perf_callback {
-                    get_time_usec: Some(cb_perf_get_time_usec),
-                    get_cpu_features: Some(cb_perf_get_cpu_features),
-                    get_perf_counter: Some(cb_perf_get_counter),
-                    perf_register: Some(cb_perf_noop_ptr),
-                    perf_start: Some(cb_perf_noop_ptr),
-                    perf_stop: Some(cb_perf_noop_ptr),
-                    perf_log: Some(cb_perf_noop),
-                },
-            ),
+            RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
+                ffi::write_out(data, ffi::default_log_callback())
+            }
+            RETRO_ENVIRONMENT_GET_PERF_INTERFACE => {
+                ffi::write_out(data, ffi::default_perf_callback())
+            }
             RETRO_ENVIRONMENT_GET_INPUT_BITMASKS => true,
             RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => {
                 if let Some(val) = ffi::read_in::<bool>(data) {
@@ -694,10 +661,7 @@ impl LibretroCore {
             return;
         }
         let cb = cb_state().lock().ok().and_then(|st| st.keyboard_cb);
-        if let Some(f) = cb {
-            // SAFETY: Callback pointer was registered by the currently loaded core.
-            unsafe { f(down, retrok as c_uint, character, modifiers) };
-        }
+        ffi::invoke_keyboard_callback(cb, down, retrok, character, modifiers);
     }
 
     pub fn run_frame(

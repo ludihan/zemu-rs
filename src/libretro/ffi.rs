@@ -2,8 +2,61 @@
 
 use super::sys::*;
 use libloading::{Library, Symbol};
-use std::ffi::{CStr, CString, c_char, c_uint, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::path::Path;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+static START_TIME: OnceLock<Instant> = OnceLock::new();
+
+unsafe extern "C" fn cb_log_noop(_level: c_int, _fmt: *const c_char) {}
+
+unsafe extern "C" fn cb_perf_get_time_usec() -> i64 {
+    START_TIME.get_or_init(Instant::now).elapsed().as_micros() as i64
+}
+
+unsafe extern "C" fn cb_perf_get_cpu_features() -> u64 {
+    0
+}
+
+unsafe extern "C" fn cb_perf_get_counter() -> u64 {
+    START_TIME.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+unsafe extern "C" fn cb_perf_noop_ptr(_counter: *mut c_void) {}
+unsafe extern "C" fn cb_perf_noop() {}
+
+pub fn default_log_callback() -> retro_log_callback {
+    retro_log_callback {
+        log: Some(cb_log_noop),
+    }
+}
+
+pub fn default_perf_callback() -> retro_perf_callback {
+    retro_perf_callback {
+        get_time_usec: Some(cb_perf_get_time_usec),
+        get_cpu_features: Some(cb_perf_get_cpu_features),
+        get_perf_counter: Some(cb_perf_get_counter),
+        perf_register: Some(cb_perf_noop_ptr),
+        perf_start: Some(cb_perf_noop_ptr),
+        perf_stop: Some(cb_perf_noop_ptr),
+        perf_log: Some(cb_perf_noop),
+    }
+}
+
+/// Safe wrapper to invoke a core-registered keyboard event callback.
+pub fn invoke_keyboard_callback(
+    cb: Option<retro_keyboard_event_t>,
+    down: bool,
+    retrok: u32,
+    character: u32,
+    modifiers: u16,
+) {
+    if let Some(f) = cb {
+        // SAFETY: Callback pointer was registered by the currently loaded core.
+        unsafe { f(down, retrok as c_uint, character, modifiers) };
+    }
+}
 
 pub struct SystemInfoOwned {
     pub name: String,

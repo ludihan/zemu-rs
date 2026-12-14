@@ -6,10 +6,6 @@ pub struct Palette {
     pub win_bg: u32,
     pub win_hi: u32,
     pub win_lo: u32,
-    // Window title bar (cool metallic grey-blue gradient)
-    pub title_top: u32,
-    pub title_bot: u32,
-    pub title_inactive: u32,
     // Top menu bar (vibrant royal blue gradient)
     pub bar_top: u32,
     pub bar_bot: u32,
@@ -47,10 +43,6 @@ impl Palette {
         let wg = (opts.win_g as u32) * 8;
         let wb = (opts.win_b as u32) * 8;
 
-        let tr = (opts.title_r as u32) * 8;
-        let tg = (opts.title_g as u32) * 8;
-        let tb = (opts.title_b as u32) * 8;
-
         let rgb = |rr: u32, gg: u32, bb: u32| -> u32 {
             (rr.min(255) << 16) | (gg.min(255) << 8) | bb.min(255)
         };
@@ -59,9 +51,6 @@ impl Palette {
             win_bg: rgb(wr, wg, wb),
             win_hi: rgb(wr + 64, wg + 64, wb + 68),
             win_lo: rgb(wr / 2, wg / 2, wb / 2),
-            title_top: rgb(tr + 26, tg + 26, tb + 32),
-            title_bot: rgb(tr.saturating_sub(24), tg.saturating_sub(24), tb.saturating_sub(20)),
-            title_inactive: rgb(tr / 2 + 12, tg / 2 + 12, tb / 2 + 16),
             bar_top: 0x0008_4CE8,
             bar_bot: 0x0000_1C88,
             menu_bg: 0x0060_6060,

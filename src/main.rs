@@ -1,9 +1,14 @@
 mod audio;
+#[forbid(unsafe_code)]
 mod config;
+#[forbid(unsafe_code)]
 mod downloader;
+#[forbid(unsafe_code)]
 mod gui;
+#[forbid(unsafe_code)]
 mod input;
 mod libretro;
+#[forbid(unsafe_code)]
 mod video;
 
 use audio::AudioOutput;
@@ -327,6 +332,12 @@ impl App {
                 }
                 GuiAction::LoadCore(p) => self.load_core(&p),
                 GuiAction::LoadRom(p) => self.load_rom(&p),
+                GuiAction::LoadRecent(core_p, rom_p) => {
+                    self.load_core(&core_p);
+                    if let Some(rp) = rom_p {
+                        self.load_rom(&rp);
+                    }
+                }
                 GuiAction::ResetGame => {
                     if let Some(cr) = self.core.as_mut() {
                         cr.reset();

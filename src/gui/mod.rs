@@ -1,6 +1,9 @@
 pub mod canvas;
 pub mod effects;
 pub mod font;
+pub mod types;
+
+pub use types::{GuiAction, GuiWindow, LoadMode, TopMenu, WindowKind};
 
 use crate::config::{AspectRatio, Config, GuiEffect, VideoFilter};
 use crate::downloader::{CoreDownloader, DownloadStatus, RemoteCore, core_extension};
@@ -11,52 +14,7 @@ use effects::{BASE_GUI_H, BASE_GUI_W, BackgroundEffects};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TopMenu {
-    Quick,
-    Game,
-    Config,
-    Cheat,
-    Netplay,
-    Misc,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoadMode {
-    Rom,
-    Core,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowKind {
-    Load(LoadMode),
-    CoreDownloader,
-    PickState,
-    ConfigInput,
-    ConfigVideo,
-    ConfigSound,
-    ConfigSpeed,
-    ConfigOptions,
-    ConfigPaths,
-    CheatAdd,
-    CheatBrowse,
-    GuiOpt,
-    CoreInfo,
-    CoreOptions,
-    MiscKeys,
-    About,
-    Netplay,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct GuiWindow {
-    pub kind: WindowKind,
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-}
+use types::{window_default_size, window_min_size, window_title};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragMode {
@@ -69,24 +27,6 @@ enum DragMode {
         start_w: i32,
         start_h: i32,
     },
-}
-
-#[derive(Debug, Clone)]
-pub enum GuiAction {
-    ResumeGame,
-    LoadCore(PathBuf),
-    LoadRom(PathBuf),
-    ResetGame,
-    UnloadCore,
-    SaveState(u8),
-    LoadState(u8),
-    SelectState(u8),
-    ApplyVideo,
-    ToggleFullscreen,
-    ApplyAudio,
-    SaveConfig,
-    Quit,
-    Osd(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -978,6 +918,9 @@ impl GuiState {
             }
             WindowKind::About => {
                 self.draw_about_window(c, x, y, w);
+            }
+            WindowKind::DiskControl => {
+                c.draw_text(x + 8, y + 20, "NO MULTI-DISC CORE.", c.pal.text_dim);
             }
             WindowKind::Netplay => {
                 c.draw_text(x + 8, y + 22, "LOCAL LIBRETRO FRONTEND", c.pal.text);
@@ -2186,61 +2129,5 @@ impl GuiState {
         c.draw_text(x + 8, y + 48, "FRONTEND IN RUST+WINIT", c.pal.text);
         c.draw_text(x + 8, y + 61, "BUILT-IN CORE DOWNLOADER", c.pal.text_green);
         c.draw_text(x + 8, y + 73, "PRESS ESC TO TOGGLE GUI", c.pal.text_dim);
-    }
-}
-
-fn window_default_size(kind: WindowKind) -> (i32, i32) {
-    match kind {
-        WindowKind::Load(_) => (238, 182),
-        WindowKind::CoreDownloader => (238, 184),
-        WindowKind::PickState => (172, 98),
-        WindowKind::ConfigInput => (216, 146),
-        WindowKind::ConfigVideo => (210, 160),
-        WindowKind::ConfigSound => (180, 72),
-        WindowKind::ConfigSpeed => (168, 74),
-        WindowKind::ConfigOptions => (172, 60),
-        WindowKind::ConfigPaths => (228, 134),
-        WindowKind::CheatAdd => (192, 88),
-        WindowKind::CheatBrowse => (212, 132),
-        WindowKind::GuiOpt => (212, 176),
-        WindowKind::CoreInfo => (204, 96),
-        WindowKind::CoreOptions => (228, 156),
-        WindowKind::MiscKeys => (180, 106),
-        WindowKind::About => (178, 92),
-        WindowKind::Netplay => (180, 78),
-    }
-}
-
-fn window_min_size(kind: WindowKind) -> (i32, i32) {
-    match kind {
-        WindowKind::Load(_) => (184, 116),
-        WindowKind::CoreDownloader => (190, 126),
-        WindowKind::CoreOptions => (176, 92),
-        WindowKind::CheatBrowse => (164, 88),
-        WindowKind::ConfigPaths => (168, 132),
-        other => window_default_size(other),
-    }
-}
-
-fn window_title(kind: WindowKind) -> &'static str {
-    match kind {
-        WindowKind::Load(LoadMode::Rom) => "LOAD GAME",
-        WindowKind::Load(LoadMode::Core) => "LOAD LIBRETRO CORE",
-        WindowKind::CoreDownloader => "CORE DOWNLOADER",
-        WindowKind::PickState => "PICK STATE",
-        WindowKind::ConfigInput => "INPUT CONFIG",
-        WindowKind::ConfigVideo => "VIDEO CONFIG",
-        WindowKind::ConfigSound => "SOUND CONFIG",
-        WindowKind::ConfigSpeed => "SPEED CONFIG",
-        WindowKind::ConfigOptions => "OPTIONS",
-        WindowKind::ConfigPaths => "PATHS CONFIG",
-        WindowKind::CheatAdd => "ADD CHEAT",
-        WindowKind::CheatBrowse => "BROWSE CHEATS",
-        WindowKind::GuiOpt => "GUI OPTIONS",
-        WindowKind::CoreInfo => "CORE INFO",
-        WindowKind::CoreOptions => "CORE OPTIONS",
-        WindowKind::MiscKeys => "MISC KEYS",
-        WindowKind::About => "ABOUT ZEMU",
-        WindowKind::Netplay => "NETPLAY",
     }
 }
