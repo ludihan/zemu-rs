@@ -912,6 +912,63 @@ impl LibretroCore {
         }
     }
 
+    pub fn serialize_state_bytes(&self) -> Option<Vec<u8>> {
+        if !self.game_loaded {
+            return None;
+        }
+        self.api.serialize().ok()
+    }
+
+    pub fn unserialize_state_bytes(&self, data: &[u8]) -> bool {
+        if !self.game_loaded {
+            return false;
+        }
+        self.api.unserialize(data)
+    }
+
+    pub fn state_thumb_path(&self, slot: u8) -> Option<PathBuf> {
+        self.state_path(slot)
+            .map(|p| PathBuf::from(format!("{}.thumb", p.to_string_lossy())))
+    }
+
+    /// Save a tiny 48x42 RGB24 thumbnail alongside the save state slot.
+    pub fn save_state_thumbnail(&self, slot: u8, frame: &[u32], w: usize, h: usize) {
+        if w == 0 || h == 0 || frame.len() < w * h {
+            return;
+        }
+        let Some(path) = self.state_thumb_path(slot) else {
+            return;
+        };
+        const TW: usize = 48;
+        const TH: usize = 42;
+        let mut rgb = Vec::with_capacity(TW * TH * 3);
+        for ty in 0..TH {
+            let sy = (ty * h) / TH;
+            for tx in 0..TW {
+                let sx = (tx * w) / TW;
+                let p = frame[sy * w + sx];
+                rgb.push(((p >> 16) & 0xFF) as u8);
+                rgb.push(((p >> 8) & 0xFF) as u8);
+                rgb.push((p & 0xFF) as u8);
+            }
+        }
+        let _ = fs::create_dir_all(&self.save_dir);
+        let _ = fs::write(path, &rgb);
+    }
+
+    pub fn load_state_thumbnail(&self, slot: u8) -> Option<Vec<u32>> {
+        let path = self.state_thumb_path(slot)?;
+        let bytes = fs::read(path).ok()?;
+        if bytes.len() != 48 * 42 * 3 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(48 * 42);
+        for px in bytes.chunks_exact(3) {
+            out.push(((px[0] as u32) << 16) | ((px[1] as u32) << 8) | (px[2] as u32));
+        }
+        Some(out)
+    }
+
     pub fn save_state(&self, slot: u8) -> Result<(), String> {
         if !self.game_loaded {
             return Err("NO GAME LOADED".into());

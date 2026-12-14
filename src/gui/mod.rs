@@ -557,17 +557,12 @@ impl GuiState {
 
             if hovered && self.mouse_clicked {
                 clicked_menu_bar = true;
-                if menu == TopMenu::Quick {
-                    self.open_menu = None;
-                    if core.as_ref().is_some_and(|cr| cr.game_loaded) {
-                        self.pending_actions.push(GuiAction::ResumeGame);
-                    }
-                } else if self.open_menu == Some(menu) {
+                if self.open_menu == Some(menu) {
                     self.open_menu = None;
                 } else {
                     self.open_menu = Some(menu);
                 }
-            } else if hovered && self.open_menu.is_some() && menu != TopMenu::Quick {
+            } else if hovered && self.open_menu.is_some() {
                 self.open_menu = Some(menu);
             }
         }
@@ -602,6 +597,53 @@ impl GuiState {
 
         // Draw open dropdown (classic grey panel + magenta selection highlight!)
         if let Some(menu) = self.open_menu {
+            if menu == TopMenu::Quick {
+                // Quick-load / Recent Games dropdown
+                let dx = ox + 2;
+                let dy = 14;
+                let dw = 108;
+                let row_count = 1 + cfg.recent.len();
+                let dh = (row_count as i32) * 10 + if cfg.recent.is_empty() { 6 } else { 10 };
+                c.draw_dropdown_panel(dx, dy, dw, dh);
+
+                let mut clicked_item = false;
+                let mut cy = dy + 3;
+                let res_hov = point_in(self.mouse_x, self.mouse_y, dx + 2, cy, dw - 4, 10);
+                if res_hov {
+                    c.fill_rect(dx + 2, cy, dw - 4, 10, c.pal.list_sel);
+                }
+                c.draw_text(dx + 6, cy + 2, "RESUME [ESC]", c.pal.text);
+                if res_hov && self.mouse_clicked {
+                    clicked_item = true;
+                    self.open_menu = None;
+                    self.pending_actions.push(GuiAction::ResumeGame);
+                }
+                cy += 10;
+
+                if !cfg.recent.is_empty() {
+                    c.menu_divider(dx + 3, cy + 1, dw - 6);
+                    cy += 4;
+                    for entry in &cfg.recent {
+                        let hov = point_in(self.mouse_x, self.mouse_y, dx + 2, cy, dw - 4, 10);
+                        if hov {
+                            c.fill_rect(dx + 2, cy, dw - 4, 10, c.pal.list_sel);
+                        }
+                        c.draw_text_clipped(dx + 6, cy + 2, 16, &entry.label, c.pal.text);
+                        if hov && self.mouse_clicked {
+                            clicked_item = true;
+                            self.open_menu = None;
+                            self.pending_actions.push(GuiAction::LoadRecent(
+                                PathBuf::from(&entry.core_path),
+                                entry.rom_path.as_ref().map(PathBuf::from),
+                            ));
+                        }
+                        cy += 10;
+                    }
+                }
+                if self.mouse_clicked && !clicked_menu_bar && !clicked_item {
+                    self.open_menu = None;
+                }
+            } else {
             let (dx, entries): (i32, Vec<MenuItem>) = match menu {
                 TopMenu::Game => (
                     ox + 15,
@@ -816,6 +858,7 @@ impl GuiState {
                 if self.mouse_clicked && !clicked_menu_bar && !clicked_item {
                     self.open_menu = None;
                 }
+            }
             }
         }
     }
@@ -1362,12 +1405,12 @@ impl GuiState {
         interactive: bool,
         core: &Option<LibretroCore>,
     ) {
-        c.draw_text(x + 8, y + 19, "SELECT SAVE STATE SLOT:", c.pal.text);
+        c.draw_text(x + 8, y + 17, "SELECT SAVE STATE SLOT:", c.pal.text);
         for slot in 0u8..10 {
             let col_idx = (slot % 5) as i32;
             let row_idx = (slot / 5) as i32;
-            let bx = x + 10 + col_idx * 30;
-            let by = y + 31 + row_idx * 18;
+            let bx = x + 8 + col_idx * 30;
+            let by = y + 28 + row_idx * 18;
             let hov = interactive && point_in(self.mouse_x, self.mouse_y, bx, by, 26, 14);
             let exists = core.as_ref().is_some_and(|cr| cr.state_exists(slot));
             let label = if exists {
@@ -1382,12 +1425,29 @@ impl GuiState {
             }
         }
 
+        // Save state 48x42 thumbnail preview on the right
+        let tx = x + 164;
+        let ty = y + 26;
+        c.sunken_box(tx, ty, 50, 44, c.pal.input_bg);
+        if let Some(thumb) = core
+            .as_ref()
+            .and_then(|cr| cr.load_state_thumbnail(self.state_slot))
+        {
+            for py in 0..42 {
+                for px in 0..48 {
+                    c.put_pixel(tx + 1 + px as i32, ty + 1 + py as i32, thumb[py * 48 + px]);
+                }
+            }
+        } else {
+            c.draw_text_flat(tx + 10, ty + 19, "EMPTY", c.pal.text_dim);
+        }
+
         c.divider(x + 8, y + h - 24, w - 16);
         let by = y + h - 19;
-        let sv_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 10, by, 68, 13);
-        let ld_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 86, by, 68, 13);
-        c.draw_button(x + 10, by, 68, 13, "SAVE STATE", sv_hov, false);
-        c.draw_button(x + 86, by, 68, 13, "LOAD STATE", ld_hov, false);
+        let sv_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, by, 70, 13);
+        let ld_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 84, by, 70, 13);
+        c.draw_button(x + 8, by, 70, 13, "SAVE STATE", sv_hov, false);
+        c.draw_button(x + 84, by, 70, 13, "LOAD STATE", ld_hov, false);
         if sv_hov && self.mouse_clicked {
             self.pending_actions.push(GuiAction::SaveState(self.state_slot));
         }
@@ -1689,6 +1749,13 @@ impl GuiState {
         );
         if pf_hov && self.mouse_clicked {
             cfg.speed.pause_on_focus_loss = !cfg.speed.pause_on_focus_loss;
+            self.pending_actions.push(GuiAction::SaveConfig);
+        }
+
+        let rw_hov = interactive && point_in(self.mouse_x, self.mouse_y, x + 8, y + 51, 140, 9);
+        c.draw_checkbox(x + 8, y + 51, cfg.speed.rewind_enabled, "ENABLE REWIND", rw_hov);
+        if rw_hov && self.mouse_clicked {
+            cfg.speed.rewind_enabled = !cfg.speed.rewind_enabled;
             self.pending_actions.push(GuiAction::SaveConfig);
         }
     }
@@ -2114,11 +2181,14 @@ impl GuiState {
             "F3        PICK STATE",
             "F4        LOAD STATE",
             "TAB       FAST FORWARD",
+            "BKSP      REWIND (HOLD)",
+            "F7        PAUSE TOGGLE",
+            "F8        FRAME STEP",
             "F12       SCREENSHOT",
             "ALT+ENTER FULLSCREEN",
         ];
         for (i, line) in lines.iter().enumerate() {
-            c.draw_text(x + 8, y + 21 + (i as i32) * 11, line, c.pal.text);
+            c.draw_text(x + 8, y + 18 + (i as i32) * 10, line, c.pal.text);
         }
     }
 

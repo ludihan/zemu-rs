@@ -219,11 +219,13 @@ impl Default for SoundOptions {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SpeedOptions {
     pub fast_forward_multiplier: u32,
     pub throttle: bool,
     pub auto_save_sram: bool,
     pub pause_on_focus_loss: bool,
+    pub rewind_enabled: bool,
 }
 
 impl Default for SpeedOptions {
@@ -233,8 +235,16 @@ impl Default for SpeedOptions {
             throttle: true,
             auto_save_sram: true,
             pause_on_focus_loss: false,
+            rewind_enabled: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentEntry {
+    pub label: String,
+    pub core_path: String,
+    pub rom_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +287,7 @@ pub struct Config {
     pub speed: SpeedOptions,
     pub paths: PathsConfig,
     pub keys: KeyBindings,
+    pub recent: Vec<RecentEntry>,
 }
 
 impl Default for Config {
@@ -288,6 +299,7 @@ impl Default for Config {
             speed: SpeedOptions::default(),
             paths: PathsConfig::default(),
             keys: KeyBindings::default(),
+            recent: Vec::new(),
         }
     }
 }
@@ -347,6 +359,20 @@ impl Config {
         if let Ok(toml_str) = toml::to_string_pretty(self) {
             let _ = fs::write(path, toml_str);
         }
+    }
+
+    pub fn push_recent(&mut self, label: String, core_path: String, rom_path: Option<String>) {
+        self.recent
+            .retain(|r| !(r.core_path == core_path && r.rom_path == rom_path));
+        self.recent.insert(
+            0,
+            RecentEntry {
+                label,
+                core_path,
+                rom_path,
+            },
+        );
+        self.recent.truncate(8);
     }
 
     pub fn ensure_dirs(&self) {

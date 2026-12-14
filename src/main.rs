@@ -9,6 +9,8 @@ mod gui;
 mod input;
 mod libretro;
 #[forbid(unsafe_code)]
+mod rewind;
+#[forbid(unsafe_code)]
 mod video;
 
 use audio::AudioOutput;
@@ -18,6 +20,7 @@ use gui::effects::{BASE_GUI_H, BASE_GUI_W};
 use gui::{GuiAction, GuiState, WindowKind};
 use input::{InputState, keycode_to_retrok, modifiers_to_retro};
 use libretro::LibretroCore;
+use rewind::RewindBuffer;
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -83,6 +86,7 @@ struct App {
     input: InputState,
     gui: GuiState,
     downloader: CoreDownloader,
+    rewind: RewindBuffer,
 
     game_buf: Vec<u32>,
     game_w: u32,
@@ -96,6 +100,9 @@ struct App {
     modifiers: ModifiersState,
     focused: bool,
     fast_forward: bool,
+    rewinding: bool,
+    paused: bool,
+    step_one_frame: bool,
     last_dl_completed: Option<PathBuf>,
 
     last_frame_time: Instant,
@@ -125,6 +132,7 @@ impl App {
             input: InputState::new(),
             gui,
             downloader,
+            rewind: RewindBuffer::new(),
             game_buf: vec![0; BASE_GUI_W * BASE_GUI_H],
             game_w: BASE_GUI_W as u32,
             game_h: BASE_GUI_H as u32,
@@ -136,6 +144,9 @@ impl App {
             modifiers: ModifiersState::empty(),
             focused: true,
             fast_forward: false,
+            rewinding: false,
+            paused: false,
+            step_one_frame: false,
             last_dl_completed: None,
             last_frame_time: Instant::now(),
             fps_counter: 0,
@@ -185,17 +196,21 @@ impl App {
         let sys_dir = PathBuf::from(&self.cfg.paths.system_dir);
         let save_dir = PathBuf::from(&self.cfg.paths.save_dir);
         self.audio.clear();
+        self.rewind.clear();
+        self.paused = false;
         self.core = None;
 
         match LibretroCore::load(&resolved, &sys_dir, &save_dir, self.cfg.speed.auto_save_sram) {
             Ok(mut cr) => {
                 let name = cr.info.name.to_uppercase();
-                self.cfg.paths.last_core = resolved.to_string_lossy().into_owned();
-                self.cfg.save();
+                let core_str = resolved.to_string_lossy().into_owned();
+                self.cfg.paths.last_core = core_str.clone();
                 let no_game = cr.supports_no_game();
                 if no_game && self.cli.rom_path.is_none() {
                     if cr.load_no_game().is_ok() {
                         self.audio.set_input_sample_rate(cr.info.sample_rate);
+                        self.cfg.push_recent(name.clone(), core_str, None);
+                        self.cfg.save();
                         self.gui.visible = false;
                         self.gui.open_menu = None;
                         self.sync_cursor_visibility();
@@ -204,6 +219,7 @@ impl App {
                         return;
                     }
                 }
+                self.cfg.save();
                 self.core = Some(cr);
                 self.show_osd(format!("CORE LOADED: {}", name));
             }
@@ -219,24 +235,36 @@ impl App {
             return;
         }
         self.audio.clear();
+        self.rewind.clear();
+        self.paused = false;
         let res = self.core.as_mut().unwrap().load_game(path);
         match res {
             Ok(()) => {
+                let core_path_str = self
+                    .core
+                    .as_ref()
+                    .map(|c| c.info.path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 if let Some(cr) = self.core.as_ref() {
                     self.audio.set_input_sample_rate(cr.info.sample_rate);
                 }
                 if let Some(parent) = path.parent() {
                     self.cfg.paths.rom_dir = parent.to_string_lossy().into_owned();
-                    self.cfg.save();
                 }
-                self.gui.visible = false;
-                self.gui.open_menu = None;
-                self.sync_cursor_visibility();
                 let fname = path
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_uppercase();
+                self.cfg.push_recent(
+                    fname.clone(),
+                    core_path_str,
+                    Some(path.to_string_lossy().into_owned()),
+                );
+                self.cfg.save();
+                self.gui.visible = false;
+                self.gui.open_menu = None;
+                self.sync_cursor_visibility();
                 self.show_osd(format!("LOADED: {}", fname));
             }
             Err(err) => {
@@ -359,7 +387,15 @@ impl App {
                 GuiAction::SaveState(slot) => {
                     if let Some(cr) = self.core.as_ref() {
                         match cr.save_state(slot) {
-                            Ok(()) => self.show_osd(format!("STATE {} SAVED.", slot)),
+                            Ok(()) => {
+                                cr.save_state_thumbnail(
+                                    slot,
+                                    &self.game_buf,
+                                    self.game_w as usize,
+                                    self.game_h as usize,
+                                );
+                                self.show_osd(format!("STATE {} SAVED.", slot));
+                            }
                             Err(e) => self.show_osd(e),
                         }
                     } else {
@@ -426,11 +462,26 @@ impl App {
             }
         }
 
-        let game_running = !self.gui.visible
+        let game_active = !self.gui.visible
             && self.core.as_ref().is_some_and(|c| c.game_loaded)
             && (self.focused || !self.cfg.speed.pause_on_focus_loss);
 
-        if game_running {
+        if game_active && self.rewinding && self.cfg.speed.rewind_enabled {
+            if let Some(state_bytes) = self.rewind.pop() {
+                if let Some(cr) = self.core.as_mut() {
+                    if cr.unserialize_state_bytes(&state_bytes) {
+                        let snap = self.input.take_frame_snapshot(&self.cfg.keys);
+                        let _ = cr.run_frame(snap, true);
+                        let (w, h) = cr.copy_frame(&mut self.game_buf);
+                        if w > 0 && h > 0 {
+                            self.game_w = w;
+                            self.game_h = h;
+                        }
+                    }
+                }
+            }
+        } else if game_active && (!self.paused || self.step_one_frame) {
+            self.step_one_frame = false;
             let steps = if self.fast_forward {
                 self.cfg.speed.fast_forward_multiplier.clamp(2, 8)
             } else {
@@ -453,6 +504,11 @@ impl App {
                         self.audio.push_samples(&audio_samples);
                     }
                     last_msgs.extend(msgs);
+                }
+                if self.cfg.speed.rewind_enabled && !self.fast_forward && self.rewind.should_capture() {
+                    if let Some(bytes) = cr.serialize_state_bytes() {
+                        self.rewind.push(bytes);
+                    }
                 }
                 let (w, h) = cr.copy_frame(&mut self.game_buf);
                 if w > 0 && h > 0 {
@@ -788,7 +844,15 @@ impl ApplicationHandler for App {
                             let slot = self.gui.state_slot;
                             if let Some(cr) = self.core.as_ref() {
                                 match cr.save_state(slot) {
-                                    Ok(()) => self.show_osd(format!("STATE {} SAVED.", slot)),
+                                    Ok(()) => {
+                                        cr.save_state_thumbnail(
+                                            slot,
+                                            &self.game_buf,
+                                            self.game_w as usize,
+                                            self.game_h as usize,
+                                        );
+                                        self.show_osd(format!("STATE {} SAVED.", slot));
+                                    }
                                     Err(e) => self.show_osd(e),
                                 }
                             }
@@ -815,6 +879,20 @@ impl ApplicationHandler for App {
                             }
                             return;
                         }
+                        KeyCode::F7 => {
+                            if !self.gui.visible {
+                                self.paused = !self.paused;
+                                self.show_osd(if self.paused { "PAUSED." } else { "RESUMED." });
+                            }
+                            return;
+                        }
+                        KeyCode::F8 => {
+                            if !self.gui.visible {
+                                self.paused = true;
+                                self.step_one_frame = true;
+                            }
+                            return;
+                        }
                         KeyCode::F12 => {
                             self.take_screenshot();
                             return;
@@ -825,6 +903,13 @@ impl ApplicationHandler for App {
 
                 if code == KeyCode::Tab {
                     self.fast_forward = pressed;
+                    return;
+                }
+                if code == KeyCode::Backspace && !self.gui.visible && self.cfg.speed.rewind_enabled {
+                    self.rewinding = pressed;
+                    if pressed {
+                        self.audio.clear();
+                    }
                     return;
                 }
 
