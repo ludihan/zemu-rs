@@ -48,7 +48,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(f) => {
                 self.focused = f;
                 if !f {
-                    self.input.clear();
+                    self.release_core_keys();
                     self.fast_forward = false;
                     self.rewinding = false;
                 }
@@ -179,35 +179,51 @@ impl ApplicationHandler for App {
                     }
                 }
 
-                if pressed {
-                    if code == KeyCode::Enter && self.modifiers.alt_key() {
+                let kb_core = self
+                    .core
+                    .as_ref()
+                    .is_some_and(|c| c.has_keyboard_callback());
+
+                if code == KeyCode::Enter && self.modifiers.alt_key() {
+                    if pressed {
                         self.cfg.video.fullscreen = !self.cfg.video.fullscreen;
                         self.apply_video_settings();
                         self.cfg.save();
-                        return;
                     }
-                    match code {
-                        KeyCode::Escape => {
-                            if self.gui.visible {
-                                if self.gui.open_menu.is_some() {
-                                    self.gui.open_menu = None;
-                                } else if self.gui.has_open_windows() {
-                                    self.gui.close_top_window();
-                                } else if self.core.as_ref().is_some_and(|c| c.game_loaded) {
-                                    self.gui.visible = false;
-                                    self.sync_cursor_visibility();
-                                }
-                            } else {
-                                self.sync_hw_game_buf();
-                                self.gui.visible = true;
-                                self.fast_forward = false;
-                                self.rewinding = false;
-                                self.audio.clear();
+                    return;
+                }
+
+                // Plain `Esc` toggles the GUI; `Shift+Esc` forwards real `RETROK_ESCAPE` to computer cores.
+                if code == KeyCode::Escape && !(kb_core && !self.gui.visible && self.modifiers.shift_key()) {
+                    if pressed {
+                        if self.gui.visible {
+                            if self.gui.open_menu.is_some() {
+                                self.gui.open_menu = None;
+                            } else if self.gui.has_open_windows() {
+                                self.gui.close_top_window();
+                            } else if self.core.as_ref().is_some_and(|c| c.game_loaded) {
+                                self.gui.visible = false;
                                 self.sync_cursor_visibility();
                             }
-                            return;
+                        } else {
+                            self.release_core_keys();
+                            self.sync_hw_game_buf();
+                            self.gui.visible = true;
+                            self.fast_forward = false;
+                            self.rewinding = false;
+                            self.audio.clear();
+                            self.sync_cursor_visibility();
                         }
-                        KeyCode::F2 => {
+                    }
+                    return;
+                }
+
+                // In keyboard-enabled computer cores (C64, DOSBox, etc.), pass plain F1-F10
+                // straight to the core; hold Alt+F2/F3/F4/F7/F8 for frontend hotkeys.
+                let fn_hotkey_ok = !kb_core || self.gui.visible || self.modifiers.alt_key();
+                match code {
+                    KeyCode::F2 if fn_hotkey_ok => {
+                        if pressed {
                             let slot = self.gui.state_slot;
                             self.sync_hw_game_buf();
                             if let Some(cr) = self.core.as_ref() {
@@ -224,9 +240,12 @@ impl ApplicationHandler for App {
                                     Err(e) => self.show_osd(e),
                                 }
                             }
-                            return;
                         }
-                        KeyCode::F3 => {
+                        return;
+                    }
+                    KeyCode::F3 if fn_hotkey_ok => {
+                        if pressed {
+                            self.release_core_keys();
                             self.gui.visible = true;
                             self.gui.open_window(
                                 WindowKind::PickState,
@@ -235,9 +254,11 @@ impl ApplicationHandler for App {
                                 &self.downloader,
                             );
                             self.sync_cursor_visibility();
-                            return;
                         }
-                        KeyCode::F4 => {
+                        return;
+                    }
+                    KeyCode::F4 if fn_hotkey_ok => {
+                        if pressed {
                             let slot = self.gui.state_slot;
                             if let Some(cr) = self.core.as_ref() {
                                 match cr.load_state(slot) {
@@ -245,34 +266,31 @@ impl ApplicationHandler for App {
                                     Err(e) => self.show_osd(e),
                                 }
                             }
-                            return;
                         }
-                        KeyCode::F7 => {
-                            if !self.gui.visible {
-                                self.paused = !self.paused;
-                                self.show_osd(if self.paused { "PAUSED." } else { "RESUMED." });
-                            }
-                            return;
-                        }
-                        KeyCode::F8 => {
-                            if !self.gui.visible {
-                                self.paused = true;
-                                self.step_one_frame = true;
-                            }
-                            return;
-                        }
-                        KeyCode::F12 => {
-                            self.take_screenshot();
-                            return;
-                        }
-                        _ => {}
+                        return;
                     }
+                    KeyCode::F7 if fn_hotkey_ok => {
+                        if pressed && !self.gui.visible {
+                            self.paused = !self.paused;
+                            self.show_osd(if self.paused { "PAUSED." } else { "RESUMED." });
+                        }
+                        return;
+                    }
+                    KeyCode::F8 if fn_hotkey_ok => {
+                        if pressed && !self.gui.visible {
+                            self.paused = true;
+                            self.step_one_frame = true;
+                        }
+                        return;
+                    }
+                    KeyCode::F12 => {
+                        if pressed {
+                            self.take_screenshot();
+                        }
+                        return;
+                    }
+                    _ => {}
                 }
-
-                let kb_core = self
-                    .core
-                    .as_ref()
-                    .is_some_and(|c| c.has_keyboard_callback());
 
                 if code == KeyCode::Tab && (!kb_core || self.modifiers.alt_key() || !pressed) {
                     self.fast_forward = pressed && !self.gui.visible;

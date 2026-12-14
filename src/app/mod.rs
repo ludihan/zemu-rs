@@ -158,6 +158,19 @@ impl App {
         self.osd_msg = Some((msg.into().to_uppercase(), Instant::now() + Duration::from_secs(3)));
     }
 
+    pub(super) fn release_core_keys(&mut self) {
+        if let Some(cr) = self.core.as_ref() {
+            if cr.has_keyboard_callback() {
+                for code in self.input.pressed_keys() {
+                    if let Some(retrok) = crate::input::keycode_to_retrok(code) {
+                        cr.send_keyboard_event(false, retrok, 0, 0);
+                    }
+                }
+            }
+        }
+        self.input.clear();
+    }
+
     pub(super) fn sync_hw_game_buf(&mut self) {
         if let Some((hw_w, hw_h, bottom_left)) =
             self.core.as_ref().and_then(|c| c.last_frame_was_hw())

@@ -158,6 +158,10 @@ impl InputState {
         }
     }
 
+    pub fn pressed_keys(&self) -> Vec<KeyCode> {
+        self.pressed_keys.iter().copied().collect()
+    }
+
     pub fn set_key(&mut self, code: KeyCode, pressed: bool) {
         if pressed {
             self.pressed_keys.insert(code);
