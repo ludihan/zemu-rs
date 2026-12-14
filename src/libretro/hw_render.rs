@@ -29,14 +29,20 @@ pub unsafe extern "C" fn cb_get_proc_address(
 }
 
 pub fn accept_hw_render(req: &mut retro_hw_render_callback) -> Option<HwRenderRequest> {
-    let supported = matches!(
-        req.context_type,
-        RETRO_HW_CONTEXT_OPENGL
-            | RETRO_HW_CONTEXT_OPENGL_CORE
-            | RETRO_HW_CONTEXT_OPENGLES2
-            | RETRO_HW_CONTEXT_OPENGLES3
-            | RETRO_HW_CONTEXT_OPENGLES_VERSION
-    );
+    let is_gles = crate::gpu::active_context_is_gles();
+    let supported = if is_gles {
+        matches!(
+            req.context_type,
+            RETRO_HW_CONTEXT_OPENGLES2
+                | RETRO_HW_CONTEXT_OPENGLES3
+                | RETRO_HW_CONTEXT_OPENGLES_VERSION
+        )
+    } else {
+        matches!(
+            req.context_type,
+            RETRO_HW_CONTEXT_OPENGL | RETRO_HW_CONTEXT_OPENGL_CORE
+        )
+    };
     if !supported {
         return None;
     }

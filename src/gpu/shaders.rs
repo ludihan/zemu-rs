@@ -1,4 +1,4 @@
-pub(super) const VERT_SRC: &str = r#"#version 330 core
+const VERT_BODY: &str = r#"
 out vec2 v_uv;
 void main() {
     vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
@@ -8,7 +8,7 @@ void main() {
 }
 "#;
 
-pub(super) const FRAG_SRC: &str = r#"#version 330 core
+const FRAG_BODY: &str = r#"
 in vec2 v_uv;
 out vec4 o_color;
 
@@ -105,4 +105,17 @@ void main() {
     o_color = vec4(col, 1.0);
 }
 "#;
+
+/// Return `(vertex_src, fragment_src)` tailored for desktop OpenGL 3.3 Core or OpenGL ES 3.0.
+pub(super) fn shader_sources(is_gles: bool) -> (String, String) {
+    let header = if is_gles {
+        "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+    } else {
+        "#version 330 core\n"
+    };
+    (
+        format!("{}{}", header, VERT_BODY),
+        format!("{}{}", header, FRAG_BODY),
+    )
+}
 

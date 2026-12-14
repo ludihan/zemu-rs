@@ -4,7 +4,7 @@
 
 #[forbid(unsafe_code)]
 mod shaders;
-use shaders::{FRAG_SRC, VERT_SRC};
+use shaders::shader_sources;
 
 use crate::config::VideoFilter;
 use crate::video::Viewport;
@@ -18,6 +18,7 @@ use glutin_winit::DisplayBuilder;
 use raw_window_handle::HasWindowHandle;
 use std::ffi::{CStr, CString, c_char};
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes};
@@ -27,6 +28,11 @@ use winit::window::{Window, WindowAttributes};
 static GL_PROC_RESOLVER: OnceLock<Mutex<Option<Box<dyn Fn(&CStr) -> *const std::ffi::c_void + Send>>>> =
     OnceLock::new();
 static ACTIVE_HW_FBO_ID: OnceLock<Mutex<usize>> = OnceLock::new();
+static ACTIVE_IS_GLES: AtomicBool = AtomicBool::new(false);
+
+pub fn active_context_is_gles() -> bool {
+    ACTIVE_IS_GLES.load(Ordering::Relaxed)
+}
 
 pub fn resolve_gl_proc(sym: *const c_char) -> *const std::ffi::c_void {
     if sym.is_null() {
@@ -114,14 +120,18 @@ impl GpuRenderer {
         let ctx_attrs_core = ContextAttributesBuilder::new()
             .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
             .build(Some(raw_window_handle));
+        let ctx_attrs_gles = ContextAttributesBuilder::new()
+            .with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
+            .build(Some(raw_window_handle));
         let ctx_attrs_fallback = ContextAttributesBuilder::new().build(Some(raw_window_handle));
 
         // SAFETY: Standard glutin context creation with valid display & window handle.
         let not_current = unsafe {
             gl_display
                 .create_context(&gl_config, &ctx_attrs_core)
+                .or_else(|_| gl_display.create_context(&gl_config, &ctx_attrs_gles))
                 .or_else(|_| gl_display.create_context(&gl_config, &ctx_attrs_fallback))
-                .map_err(|e| format!("create GL context failed: {}", e))?
+                .map_err(|e| format!("create GL/GLES context failed: {}", e))?
         };
 
         let size = window.inner_size();
@@ -162,9 +172,12 @@ impl GpuRenderer {
             })
         };
 
+        let is_gles = gl.version().is_embedded;
+        ACTIVE_IS_GLES.store(is_gles, Ordering::Relaxed);
+
         let (program, vao, sw_tex, u_src_size, u_tex_scale, u_vp_size, u_filter, u_flip_y) =
             unsafe {
-                let prog = compile_program(&gl)?;
+                let prog = compile_program(&gl, is_gles)?;
                 let vao = gl.create_vertex_array().map_err(|e| e.to_string())?;
                 let tex = gl.create_texture().map_err(|e| e.to_string())?;
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex));
@@ -265,7 +278,7 @@ impl GpuRenderer {
             self.gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                glow::RGBA as i32,
+                glow::RGBA8 as i32,
                 nw as i32,
                 nh as i32,
                 0,
@@ -431,7 +444,7 @@ impl GpuRenderer {
                 self.gl.tex_image_2d(
                     glow::TEXTURE_2D,
                     0,
-                    glow::RGBA as i32,
+                    glow::RGBA8 as i32,
                     src_w as i32,
                     src_h as i32,
                     0,
@@ -590,10 +603,11 @@ impl Drop for GpuRenderer {
     }
 }
 
-unsafe fn compile_program(gl: &glow::Context) -> Result<glow::Program, String> {
+unsafe fn compile_program(gl: &glow::Context, is_gles: bool) -> Result<glow::Program, String> {
+    let (vert_src, frag_src) = shader_sources(is_gles);
     unsafe {
         let vs = gl.create_shader(glow::VERTEX_SHADER).map_err(|e| e.to_string())?;
-        gl.shader_source(vs, VERT_SRC);
+        gl.shader_source(vs, &vert_src);
         gl.compile_shader(vs);
         if !gl.get_shader_compile_status(vs) {
             let log = gl.get_shader_info_log(vs);
@@ -602,7 +616,7 @@ unsafe fn compile_program(gl: &glow::Context) -> Result<glow::Program, String> {
         }
 
         let fs = gl.create_shader(glow::FRAGMENT_SHADER).map_err(|e| e.to_string())?;
-        gl.shader_source(fs, FRAG_SRC);
+        gl.shader_source(fs, &frag_src);
         gl.compile_shader(fs);
         if !gl.get_shader_compile_status(fs) {
             let log = gl.get_shader_info_log(fs);
