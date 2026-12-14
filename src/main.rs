@@ -549,6 +549,11 @@ impl App {
                     }
                 }
                 self.audio.set_input_sample_rate(cr.info.sample_rate);
+                if let Some(rumble) = cr.take_rumble_update() {
+                    for (port, &(strong, weak)) in rumble.iter().enumerate() {
+                        self.gamepads.set_rumble(port, strong, weak);
+                    }
+                }
                 if cr.shutdown_requested() {
                     cr.unload_game();
                     self.gui.visible = true;
@@ -560,6 +565,23 @@ impl App {
             }
         }
 
+        // Allow capturing a physical gamepad button when `CONFIG -> INPUT` is in rebind mode
+        if self.gui.visible {
+            if let Some(target) = self.input.rebinding {
+                if let Some(btn) = self.gamepads.poll_pressed_button() {
+                    self.gamepads
+                        .rebind_button(target.port as usize, btn, target.button);
+                    self.input.rebinding = None;
+                    self.show_osd(format!(
+                        "BOUND PAD P{} {}",
+                        target.port + 1,
+                        target.button.label()
+                    ));
+                }
+            }
+        }
+
+        // Expire old OSD message
         if let Some((_, expiry)) = &self.osd_msg {
             if Instant::now() >= *expiry {
                 self.osd_msg = None;

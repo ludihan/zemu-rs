@@ -53,6 +53,8 @@ struct CallbackState {
     disk_control: DiskControlApi,
     hw_render: Option<HwRenderRequest>,
     hw_frame_rendered: bool,
+    rumble: [(u16, u16); 2],
+    rumble_dirty: bool,
     fast_forwarding: bool,
     system_dir: CString,
     save_dir: CString,
@@ -86,6 +88,8 @@ impl Default for CallbackState {
             disk_control: DiskControlApi::default(),
             hw_render: None,
             hw_frame_rendered: false,
+            rumble: [(0, 0); 2],
+            rumble_dirty: false,
             fast_forwarding: false,
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
@@ -237,6 +241,22 @@ fn cb_state() -> &'static Mutex<CallbackState> {
     CB_STATE.get_or_init(|| Mutex::new(CallbackState::default()))
 }
 
+unsafe extern "C" fn cb_set_rumble_state(port: c_uint, effect: c_uint, strength: u16) -> bool {
+    if port >= 2 {
+        return false;
+    }
+    if let Ok(mut st) = cb_state().lock() {
+        match effect {
+            RETRO_RUMBLE_STRONG => st.rumble[port as usize].0 = strength,
+            RETRO_RUMBLE_WEAK => st.rumble[port as usize].1 = strength,
+            _ => return false,
+        }
+        st.rumble_dirty = true;
+        return true;
+    }
+    false
+}
+
 unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
     let Ok(mut st) = cb_state().lock() else {
         return false;
@@ -289,6 +309,12 @@ unsafe extern "C" fn cb_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 st.osd_messages.push("UNSUPPORTED HW RENDER API".into());
                 false
             }
+            RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE => ffi::write_out(
+                data,
+                retro_rumble_interface {
+                    set_rumble_state: Some(cb_set_rumble_state),
+                },
+            ),
             RETRO_ENVIRONMENT_GET_LOG_INTERFACE => {
                 ffi::write_out(data, ffi::default_log_callback())
             }
@@ -900,6 +926,16 @@ impl LibretroCore {
         } else {
             (0, 0)
         }
+    }
+
+    pub fn take_rumble_update(&self) -> Option<[(u16, u16); 2]> {
+        if let Ok(mut st) = cb_state().lock() {
+            if st.rumble_dirty {
+                st.rumble_dirty = false;
+                return Some(st.rumble);
+            }
+        }
+        None
     }
 
     pub fn disk_control(&self) -> DiskControlApi {

@@ -88,7 +88,11 @@ pub const RETRO_ENVIRONMENT_SET_VARIABLES: c_uint = 16;
 pub const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: c_uint = 17;
 pub const RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME: c_uint = 18;
 pub const RETRO_ENVIRONMENT_GET_LIBRETRO_PATH: c_uint = 19;
+pub const RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE: c_uint = 23;
 pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: c_uint = 27;
+
+pub const RETRO_RUMBLE_STRONG: c_uint = 0;
+pub const RETRO_RUMBLE_WEAK: c_uint = 1;
 pub const RETRO_ENVIRONMENT_GET_PERF_INTERFACE: c_uint = 28;
 pub const RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY: c_uint = 30;
 pub const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: c_uint = 31;
@@ -286,6 +290,13 @@ pub struct retro_hw_render_callback {
     pub cache_context: bool,
     pub context_destroy: Option<retro_hw_context_reset_t>,
     pub debug_context: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct retro_rumble_interface {
+    pub set_rumble_state:
+        Option<unsafe extern "C" fn(port: c_uint, effect: c_uint, strength: u16) -> bool>,
 }
 
 // Callback types
