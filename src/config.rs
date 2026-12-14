@@ -1,0 +1,298 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuiEffect {
+    Snow,
+    Water,
+    Burn,
+    Smoke,
+    None,
+}
+
+impl GuiEffect {
+    pub fn name(&self) -> &'static str {
+        match self {
+            GuiEffect::Snow => "SNOW",
+            GuiEffect::Water => "WATER",
+            GuiEffect::Burn => "BURN",
+            GuiEffect::Smoke => "SMOKE",
+            GuiEffect::None => "NONE",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoFilter {
+    None,
+    Scanlines25,
+    Scanlines50,
+    Scanlines100,
+    Interpolation,
+    CrtPhosphor,
+    Greyscale,
+}
+
+impl VideoFilter {
+    pub fn name(&self) -> &'static str {
+        match self {
+            VideoFilter::None => "NONE",
+            VideoFilter::Scanlines25 => "SCANLINES 25%",
+            VideoFilter::Scanlines50 => "SCANLINES 50%",
+            VideoFilter::Scanlines100 => "SCANLINES 100%",
+            VideoFilter::Interpolation => "INTERPOLATION",
+            VideoFilter::CrtPhosphor => "CRT PHOSPHOR",
+            VideoFilter::Greyscale => "GREYSCALE",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AspectRatio {
+    FourThree,
+    EightSeven,
+    Stretch,
+}
+
+impl AspectRatio {
+    pub fn name(&self) -> &'static str {
+        match self {
+            AspectRatio::FourThree => "4:3 (TV)",
+            AspectRatio::EightSeven => "8:7 (PIXEL)",
+            AspectRatio::Stretch => "STRETCH",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyBindings {
+    pub up: String,
+    pub down: String,
+    pub left: String,
+    pub right: String,
+    pub a: String,
+    pub b: String,
+    pub x: String,
+    pub y: String,
+    pub l: String,
+    pub r: String,
+    pub start: String,
+    pub select: String,
+}
+
+impl Default for KeyBindings {
+    fn default() -> Self {
+        // Classic default keybindings
+        Self {
+            up: "ArrowUp".into(),
+            down: "ArrowDown".into(),
+            left: "ArrowLeft".into(),
+            right: "ArrowRight".into(),
+            a: "KeyX".into(),
+            b: "KeyZ".into(),
+            x: "KeyS".into(),
+            y: "KeyA".into(),
+            l: "KeyD".into(),
+            r: "KeyC".into(),
+            start: "Enter".into(),
+            select: "ShiftRight".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuiOptions {
+    pub effect: GuiEffect,
+    pub shadow: bool,
+    pub transparent: bool,
+    pub custom_cursor: bool,
+    pub show_clock: bool,
+    // Classic RGB window tint sliders (0..31, default classic indigo-blue)
+    pub win_r: u8,
+    pub win_g: u8,
+    pub win_b: u8,
+    // Background effect tint (0..31)
+    pub bg_r: u8,
+    pub bg_g: u8,
+    pub bg_b: u8,
+}
+
+impl Default for GuiOptions {
+    fn default() -> Self {
+        Self {
+            effect: GuiEffect::Snow,
+            shadow: true,
+            transparent: true,
+            custom_cursor: true,
+            show_clock: true,
+            win_r: 7,
+            win_g: 8,
+            win_b: 20,
+            bg_r: 3,
+            bg_g: 5,
+            bg_b: 14,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoOptions {
+    pub scale: u32,
+    pub fullscreen: bool,
+    pub aspect_ratio: AspectRatio,
+    pub filter: VideoFilter,
+    pub show_fps: bool,
+}
+
+impl Default for VideoOptions {
+    fn default() -> Self {
+        Self {
+            scale: 3,
+            fullscreen: false,
+            aspect_ratio: AspectRatio::FourThree,
+            filter: VideoFilter::None,
+            show_fps: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoundOptions {
+    pub enabled: bool,
+    pub volume: u8, // 0..100
+}
+
+impl Default for SoundOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            volume: 85,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeedOptions {
+    pub fast_forward_multiplier: u32,
+    pub throttle: bool,
+    pub auto_save_sram: bool,
+    pub pause_on_focus_loss: bool,
+}
+
+impl Default for SpeedOptions {
+    fn default() -> Self {
+        Self {
+            fast_forward_multiplier: 4,
+            throttle: true,
+            auto_save_sram: true,
+            pause_on_focus_loss: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathsConfig {
+    pub rom_dir: String,
+    pub core_dir: String,
+    pub save_dir: String,
+    pub system_dir: String,
+    pub last_core: String,
+    pub buildbot_url: String,
+}
+
+impl Default for PathsConfig {
+    fn default() -> Self {
+        let base = default_data_dir();
+        let rom_dir = std::env::current_dir()
+            .unwrap_or_else(|_| base.clone())
+            .to_string_lossy()
+            .to_string();
+        let core_dir = base.join("cores").to_string_lossy().to_string();
+        let save_dir = base.join("saves").to_string_lossy().to_string();
+        let system_dir = base.join("system").to_string_lossy().to_string();
+        Self {
+            rom_dir,
+            core_dir,
+            save_dir,
+            system_dir,
+            last_core: String::new(),
+            buildbot_url: "https://buildbot.libretro.com/nightly".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub gui: GuiOptions,
+    pub video: VideoOptions,
+    pub sound: SoundOptions,
+    pub speed: SpeedOptions,
+    pub paths: PathsConfig,
+    pub keys: KeyBindings,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            gui: GuiOptions::default(),
+            video: VideoOptions::default(),
+            sound: SoundOptions::default(),
+            speed: SpeedOptions::default(),
+            paths: PathsConfig::default(),
+            keys: KeyBindings::default(),
+        }
+    }
+}
+
+pub fn default_data_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("zemu");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home).join(".config").join("zemu");
+        }
+    }
+    PathBuf::from("zemu_data")
+}
+
+pub fn config_path() -> PathBuf {
+    default_data_dir().join("zemu.cfg")
+}
+
+impl Config {
+    pub fn load() -> Self {
+        let path = config_path();
+        if let Ok(contents) = fs::read_to_string(&path) {
+            if let Ok(cfg) = toml::from_str::<Config>(&contents) {
+                cfg.ensure_dirs();
+                return cfg;
+            }
+        }
+        let cfg = Config::default();
+        cfg.ensure_dirs();
+        cfg
+    }
+
+    pub fn save(&self) {
+        let path = config_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(toml_str) = toml::to_string_pretty(self) {
+            let _ = fs::write(path, toml_str);
+        }
+    }
+
+    pub fn ensure_dirs(&self) {
+        for dir in [&self.paths.core_dir, &self.paths.save_dir, &self.paths.system_dir] {
+            if !dir.is_empty() {
+                let _ = fs::create_dir_all(Path::new(dir));
+            }
+        }
+    }
+}
