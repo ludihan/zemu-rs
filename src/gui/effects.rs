@@ -139,15 +139,12 @@ impl BackgroundEffects {
     }
 
     fn fill_gradient(&self, buf: &mut [u32], w: usize, h: usize, base_r: u32, base_g: u32, base_b: u32) {
-        for y in 0..h {
-            let t = (y as u32 * 64) / h.max(1) as u32;
-            let r = (base_r / 2 + t / 4).min(255);
-            let g = (base_g / 2 + t * 3 / 8).min(255);
-            let b = (base_b * 3 / 4 + t + 14).min(255);
-            let col = (r << 16) | (g << 8) | b;
-            let row = &mut buf[y * w..(y + 1) * w];
-            row.fill(col);
-        }
+        // Authentic classic desktop backdrop derived from Back RGB (default 10, 15, 31)
+        let r = (base_r * 3 / 5).min(255);
+        let g = (base_g * 3 / 5).min(255);
+        let b = (base_b * 3 / 4).min(255);
+        let col = (r << 16) | (g << 8) | b;
+        buf[..w * h].fill(col);
     }
 
     #[inline]

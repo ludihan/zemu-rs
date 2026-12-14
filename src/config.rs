@@ -104,16 +104,21 @@ impl Default for KeyBindings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GuiOptions {
     pub effect: GuiEffect,
     pub shadow: bool,
     pub transparent: bool,
     pub custom_cursor: bool,
     pub show_clock: bool,
-    // Classic RGB window tint sliders (0..31, default classic indigo-blue)
+    // Classic RGB window tint sliders (0..31)
     pub win_r: u8,
     pub win_g: u8,
     pub win_b: u8,
+    // Classic RGB title bar sliders (0..31)
+    pub title_r: u8,
+    pub title_g: u8,
+    pub title_b: u8,
     // Background effect tint (0..31)
     pub bg_r: u8,
     pub bg_g: u8,
@@ -128,12 +133,15 @@ impl Default for GuiOptions {
             transparent: true,
             custom_cursor: true,
             show_clock: true,
-            win_r: 7,
+            win_r: 8,
             win_g: 8,
-            win_b: 20,
-            bg_r: 3,
-            bg_g: 5,
-            bg_b: 14,
+            win_b: 25,
+            title_r: 0,
+            title_g: 10,
+            title_b: 31,
+            bg_r: 10,
+            bg_g: 15,
+            bg_b: 31,
         }
     }
 }

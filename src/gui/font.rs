@@ -87,11 +87,8 @@ pub fn text_width(s: &str) -> i32 {
 }
 
 #[inline]
-fn darken_pixel(dst: u32) -> u32 {
-    let r = (((dst >> 16) & 0xFF) * 76) >> 8;
-    let g = (((dst >> 8) & 0xFF) * 76) >> 8;
-    let b = ((dst & 0xFF) * 84) >> 8;
-    (r << 16) | (g << 8) | b
+fn shadow_pixel() -> u32 {
+    0x0000_0000
 }
 
 pub fn draw_text_on_buf(
@@ -118,8 +115,7 @@ pub fn draw_text_on_buf(
                     if (bits & (1 << (4 - col))) != 0 {
                         let sx = cx + col + 1;
                         if sx >= 0 && (sx as usize) < buf_w {
-                            let idx = row_off + sx as usize;
-                            buf[idx] = darken_pixel(buf[idx]);
+                            buf[row_off + sx as usize] = shadow_pixel();
                         }
                     }
                 }
