@@ -68,6 +68,7 @@ impl AspectRatio {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct KeyBindings {
     pub up: String,
     pub down: String,
@@ -79,13 +80,30 @@ pub struct KeyBindings {
     pub y: String,
     pub l: String,
     pub r: String,
+    pub l2: String,
+    pub r2: String,
+    pub l3: String,
+    pub r3: String,
     pub start: String,
     pub select: String,
+    // Player 2 default bindings
+    pub p2_up: String,
+    pub p2_down: String,
+    pub p2_left: String,
+    pub p2_right: String,
+    pub p2_a: String,
+    pub p2_b: String,
+    pub p2_x: String,
+    pub p2_y: String,
+    pub p2_l: String,
+    pub p2_r: String,
+    pub p2_start: String,
+    pub p2_select: String,
 }
 
 impl Default for KeyBindings {
     fn default() -> Self {
-        // Classic default keybindings
+        // Classic default keybindings + extended RetroPad & P2
         Self {
             up: "ArrowUp".into(),
             down: "ArrowDown".into(),
@@ -97,8 +115,24 @@ impl Default for KeyBindings {
             y: "KeyA".into(),
             l: "KeyD".into(),
             r: "KeyC".into(),
+            l2: "KeyQ".into(),
+            r2: "KeyW".into(),
+            l3: "Digit1".into(),
+            r3: "Digit2".into(),
             start: "Enter".into(),
             select: "ShiftRight".into(),
+            p2_up: "KeyI".into(),
+            p2_down: "KeyK".into(),
+            p2_left: "KeyJ".into(),
+            p2_right: "KeyL".into(),
+            p2_a: "KeyO".into(),
+            p2_b: "KeyU".into(),
+            p2_x: "KeyP".into(),
+            p2_y: "KeyH".into(),
+            p2_l: "KeyY".into(),
+            p2_r: "KeyN".into(),
+            p2_start: "NumpadEnter".into(),
+            p2_select: "KeyM".into(),
         }
     }
 }

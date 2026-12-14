@@ -7,8 +7,56 @@ pub const RETRO_API_VERSION: c_uint = 1;
 // Device types
 pub const RETRO_DEVICE_NONE: c_uint = 0;
 pub const RETRO_DEVICE_JOYPAD: c_uint = 1;
+pub const RETRO_DEVICE_MOUSE: c_uint = 2;
+pub const RETRO_DEVICE_KEYBOARD: c_uint = 3;
+pub const RETRO_DEVICE_LIGHTGUN: c_uint = 4;
+pub const RETRO_DEVICE_ANALOG: c_uint = 5;
+pub const RETRO_DEVICE_POINTER: c_uint = 6;
 pub const RETRO_DEVICE_MASK: c_uint = 0xff;
 pub const RETRO_DEVICE_ID_JOYPAD_MASK: c_uint = 256;
+
+// Mouse IDs
+pub const RETRO_DEVICE_ID_MOUSE_X: c_uint = 0;
+pub const RETRO_DEVICE_ID_MOUSE_Y: c_uint = 1;
+pub const RETRO_DEVICE_ID_MOUSE_LEFT: c_uint = 2;
+pub const RETRO_DEVICE_ID_MOUSE_RIGHT: c_uint = 3;
+pub const RETRO_DEVICE_ID_MOUSE_WHEELUP: c_uint = 4;
+pub const RETRO_DEVICE_ID_MOUSE_WHEELDOWN: c_uint = 5;
+pub const RETRO_DEVICE_ID_MOUSE_MIDDLE: c_uint = 6;
+pub const RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP: c_uint = 7;
+pub const RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN: c_uint = 8;
+pub const RETRO_DEVICE_ID_MOUSE_BUTTON_4: c_uint = 9;
+pub const RETRO_DEVICE_ID_MOUSE_BUTTON_5: c_uint = 10;
+
+// Lightgun IDs
+pub const RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X: c_uint = 13;
+pub const RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y: c_uint = 14;
+pub const RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN: c_uint = 15;
+pub const RETRO_DEVICE_ID_LIGHTGUN_TRIGGER: c_uint = 2;
+pub const RETRO_DEVICE_ID_LIGHTGUN_RELOAD: c_uint = 16;
+pub const RETRO_DEVICE_ID_LIGHTGUN_AUX_A: c_uint = 3;
+pub const RETRO_DEVICE_ID_LIGHTGUN_AUX_B: c_uint = 4;
+pub const RETRO_DEVICE_ID_LIGHTGUN_START: c_uint = 6;
+pub const RETRO_DEVICE_ID_LIGHTGUN_SELECT: c_uint = 7;
+
+// Analog indices & IDs
+pub const RETRO_DEVICE_INDEX_ANALOG_LEFT: c_uint = 0;
+pub const RETRO_DEVICE_INDEX_ANALOG_RIGHT: c_uint = 1;
+pub const RETRO_DEVICE_INDEX_ANALOG_BUTTON: c_uint = 2;
+pub const RETRO_DEVICE_ID_ANALOG_X: c_uint = 0;
+pub const RETRO_DEVICE_ID_ANALOG_Y: c_uint = 1;
+
+// Pointer IDs
+pub const RETRO_DEVICE_ID_POINTER_X: c_uint = 0;
+pub const RETRO_DEVICE_ID_POINTER_Y: c_uint = 1;
+pub const RETRO_DEVICE_ID_POINTER_PRESSED: c_uint = 2;
+pub const RETRO_DEVICE_ID_POINTER_COUNT: c_uint = 3;
+
+// Keyboard modifier bitflags
+pub const RETROKMOD_SHIFT: u16 = 0x01;
+pub const RETROKMOD_CTRL: u16 = 0x02;
+pub const RETROKMOD_ALT: u16 = 0x04;
+pub const RETROKMOD_META: u16 = 0x08;
 
 // Memory types
 pub const RETRO_MEMORY_SAVE_RAM: c_uint = 0;
@@ -184,6 +232,15 @@ pub struct retro_perf_callback {
     pub perf_start: Option<unsafe extern "C" fn(*mut c_void)>,
     pub perf_stop: Option<unsafe extern "C" fn(*mut c_void)>,
     pub perf_log: Option<unsafe extern "C" fn()>,
+}
+
+pub type retro_keyboard_event_t =
+    unsafe extern "C" fn(down: bool, keycode: c_uint, character: u32, key_modifiers: u16);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct retro_keyboard_callback {
+    pub callback: Option<retro_keyboard_event_t>,
 }
 
 // Callback types
