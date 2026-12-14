@@ -39,9 +39,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 self.cfg.save();
-                if let Some(cr) = self.core.as_mut() {
-                    cr.unload_game();
-                }
+                self.teardown_core();
                 event_loop.exit();
             }
             WindowEvent::Resized(new_size) => {
@@ -52,6 +50,7 @@ impl ApplicationHandler for App {
                 if !f {
                     self.input.clear();
                     self.fast_forward = false;
+                    self.rewinding = false;
                 }
             }
             WindowEvent::ModifiersChanged(m) => {

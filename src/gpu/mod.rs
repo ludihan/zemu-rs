@@ -595,6 +595,11 @@ impl GpuRenderer {
 impl Drop for GpuRenderer {
     fn drop(&mut self) {
         self.destroy_hw_fbo();
+        if let Some(lock) = GL_PROC_RESOLVER.get() {
+            if let Ok(mut g) = lock.lock() {
+                *g = None;
+            }
+        }
         unsafe {
             self.gl.delete_texture(self.sw_tex);
             self.gl.delete_vertex_array(self.vao);

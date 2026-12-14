@@ -151,12 +151,14 @@ impl LibretroCore {
     }
 
     pub fn notify_hw_context_destroy(&self) {
-        let cb = cb_state()
-            .lock()
-            .ok()
-            .and_then(|st| st.hw_render.and_then(|h| h.context_destroy));
+        // Take `context_destroy` atomically so it is guaranteed to execute at most once.
+        let cb = cb_state().lock().ok().and_then(|mut st| {
+            st.hw_render
+                .as_mut()
+                .and_then(|h| h.context_destroy.take())
+        });
         if let Some(f) = cb {
-            // SAFETY: Registered by the active core; called before FBO teardown.
+            // SAFETY: Registered by the active core; called once before FBO teardown.
             unsafe { f() };
         }
     }
@@ -251,6 +253,8 @@ impl LibretroCore {
             if let Ok(mut st) = cb_state().lock() {
                 st.hw_render = None;
                 st.hw_frame_rendered = false;
+                st.disk_control = DiskControlApi::default();
+                st.keyboard_cb = None;
             }
             self.api.unload_game();
             self.game_loaded = false;
@@ -353,7 +357,9 @@ impl LibretroCore {
                     let key = opt.key.clone();
                     let val = opt.values[opt.selected].clone();
                     if let Ok(cstr) = CString::new(val) {
-                        st.option_cstrings.insert(key, cstr);
+                        if let Some(old) = st.option_cstrings.insert(key, cstr) {
+                            st.retired_cstrings.push(old);
+                        }
                     }
                     st.options_updated = true;
                     st.save_current_options();

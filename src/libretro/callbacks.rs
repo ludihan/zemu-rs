@@ -28,6 +28,7 @@ pub(super) struct CallbackState {
     pub(super) core_name_slug: String,
     pub(super) options: Vec<CoreOption>,
     pub(super) option_cstrings: HashMap<String, CString>,
+    pub(super) retired_cstrings: Vec<CString>,
     pub(super) options_updated: bool,
     pub(super) osd_messages: Vec<String>,
     pub(super) shutdown_requested: bool,
@@ -63,6 +64,7 @@ impl Default for CallbackState {
             core_name_slug: String::new(),
             options: Vec::new(),
             option_cstrings: HashMap::new(),
+            retired_cstrings: Vec::new(),
             options_updated: false,
             osd_messages: Vec::new(),
             shutdown_requested: false,
@@ -85,7 +87,9 @@ impl CallbackState {
     fn install_options(&mut self, parsed: Vec<RawCoreOption>) {
         let saved = options::load_saved_options(&self.core_name_slug);
         self.options.clear();
-        self.option_cstrings.clear();
+        // Keep previously returned C strings alive until the core is unloaded.
+        self.retired_cstrings
+            .extend(self.option_cstrings.drain().map(|(_, v)| v));
         for mut opt in parsed {
             if let Some(saved_val) = saved.get(&opt.key) {
                 if let Some(pos) = opt.values.iter().position(|v| v == saved_val) {

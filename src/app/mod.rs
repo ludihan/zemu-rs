@@ -33,10 +33,11 @@ fn compute_gui_resolution(win_w: u32, win_h: u32) -> (usize, usize) {
 pub struct App {
     cli: CliArgs,
     cfg: Config,
-    window: Option<Window>,
-    gpu: Option<GpuRenderer>,
-
+    // `core` MUST be declared before `gpu` and `window` so Rust's drop order
+    // always tears down the libretro core while the OpenGL context is still alive.
     core: Option<LibretroCore>,
+    gpu: Option<GpuRenderer>,
+    window: Option<Window>,
     audio: AudioOutput,
     input: InputState,
     gamepads: GamepadManager,
@@ -178,7 +179,7 @@ impl App {
         }
     }
 
-    fn teardown_core(&mut self) {
+    pub(super) fn teardown_core(&mut self) {
         self.audio.clear();
         self.rewind.clear();
         self.netplay.disconnect();
