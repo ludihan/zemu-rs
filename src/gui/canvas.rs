@@ -1,4 +1,3 @@
-use super::effects::{GUI_H, GUI_W};
 use super::font::{CHAR_H, CHAR_W, draw_text_on_buf, text_width};
 use crate::config::GuiOptions;
 
@@ -7,6 +6,8 @@ pub struct Palette {
     pub win_bot: u32,
     pub title_top: u32,
     pub title_bot: u32,
+    pub title_inactive_top: u32,
+    pub title_inactive_bot: u32,
     pub win_hi: u32,
     pub win_lo: u32,
     pub outer_border: u32,
@@ -40,6 +41,8 @@ impl Palette {
             win_bot: rgb(r * 3 / 4, g * 3 / 4, b * 4 / 5 + 8),
             title_top: rgb(r + 42, g + 50, b + 82),
             title_bot: rgb(r + 14, g + 18, b + 40),
+            title_inactive_top: rgb(r + 18, g + 20, b + 36),
+            title_inactive_bot: rgb(r + 4, g + 6, b + 18),
             win_hi: rgb(r + 92, g + 102, b + 132),
             win_lo: rgb(r / 3 + 4, g / 3 + 6, b / 2 + 12),
             outer_border: rgb(r / 6 + 4, g / 6 + 6, b / 5 + 14),
@@ -78,15 +81,19 @@ fn lerp_color(c0: u32, c1: u32, num: i32, den: i32) -> u32 {
 
 pub struct Canvas<'a> {
     pub buf: &'a mut [u32],
+    pub w: usize,
+    pub h: usize,
     pub pal: Palette,
     pub transparent: bool,
     pub shadow: bool,
 }
 
 impl<'a> Canvas<'a> {
-    pub fn new(buf: &'a mut [u32], opts: &GuiOptions) -> Self {
+    pub fn new(buf: &'a mut [u32], w: usize, h: usize, opts: &GuiOptions) -> Self {
         Self {
             buf,
+            w,
+            h,
             pal: Palette::from_options(opts),
             transparent: opts.transparent,
             shadow: opts.shadow,
@@ -95,15 +102,15 @@ impl<'a> Canvas<'a> {
 
     #[inline]
     pub fn put_pixel(&mut self, x: i32, y: i32, color: u32) {
-        if x >= 0 && y >= 0 && (x as usize) < GUI_W && (y as usize) < GUI_H {
-            self.buf[y as usize * GUI_W + x as usize] = color;
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+            self.buf[y as usize * self.w + x as usize] = color;
         }
     }
 
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, color: u32, alpha_256: u32) {
-        if x >= 0 && y >= 0 && (x as usize) < GUI_W && (y as usize) < GUI_H {
-            let idx = y as usize * GUI_W + x as usize;
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+            let idx = y as usize * self.w + x as usize;
             let dst = self.buf[idx];
             let inv = 256 - alpha_256;
             let r = ((((color >> 16) & 0xFF) * alpha_256) + (((dst >> 16) & 0xFF) * inv)) >> 8;
@@ -116,10 +123,10 @@ impl<'a> Canvas<'a> {
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
         let x0 = x.max(0);
         let y0 = y.max(0);
-        let x1 = (x + w).min(GUI_W as i32);
-        let y1 = (y + h).min(GUI_H as i32);
+        let x1 = (x + w).min(self.w as i32);
+        let y1 = (y + h).min(self.h as i32);
         for py in y0..y1 {
-            let row = py as usize * GUI_W;
+            let row = py as usize * self.w;
             for px in x0..x1 {
                 self.buf[row + px as usize] = color;
             }
@@ -129,8 +136,8 @@ impl<'a> Canvas<'a> {
     pub fn fill_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha_256: u32) {
         let x0 = x.max(0);
         let y0 = y.max(0);
-        let x1 = (x + w).min(GUI_W as i32);
-        let y1 = (y + h).min(GUI_H as i32);
+        let x1 = (x + w).min(self.w as i32);
+        let y1 = (y + h).min(self.h as i32);
         for py in y0..y1 {
             for px in x0..x1 {
                 self.blend_pixel(px, py, color, alpha_256);
@@ -143,16 +150,16 @@ impl<'a> Canvas<'a> {
             return;
         }
         let x0 = x.max(0);
-        let x1 = (x + w).min(GUI_W as i32);
+        let x1 = (x + w).min(self.w as i32);
         let den = (h - 1).max(1);
         for dy in 0..h {
             let py = y + dy;
-            if py < 0 || py >= GUI_H as i32 {
+            if py < 0 || py >= self.h as i32 {
                 continue;
             }
             let col = lerp_color(top, bot, dy, den);
             if alpha >= 256 {
-                let row = py as usize * GUI_W;
+                let row = py as usize * self.w;
                 for px in x0..x1 {
                     self.buf[row + px as usize] = col;
                 }
@@ -179,13 +186,11 @@ impl<'a> Canvas<'a> {
         self.vline(x + w - 1, y, h, color);
     }
 
-    /// Embossed horizontal groove divider for separating sections inside dialogs.
     pub fn divider(&mut self, x: i32, y: i32, w: i32) {
         self.hline(x, y, w, self.pal.win_lo);
         self.hline(x, y + 1, w, self.pal.win_hi);
     }
 
-    /// Double-framed retro panel with 1px dark outer frame + 1px inner bevel + vertical gradient.
     pub fn panel_box(&mut self, x: i32, y: i32, w: i32, h: i32, raised: bool) {
         let alpha = if self.transparent { 222 } else { 256 };
         self.fill_vgrad(x + 1, y + 1, w - 2, h - 2, self.pal.win_top, self.pal.win_bot, alpha);
@@ -210,11 +215,11 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn draw_text(&mut self, x: i32, y: i32, text: &str, color: u32) {
-        draw_text_on_buf(self.buf, GUI_W, GUI_H, x, y, text, color, self.shadow);
+        draw_text_on_buf(self.buf, self.w, self.h, x, y, text, color, self.shadow);
     }
 
     pub fn draw_text_flat(&mut self, x: i32, y: i32, text: &str, color: u32) {
-        draw_text_on_buf(self.buf, GUI_W, GUI_H, x, y, text, color, false);
+        draw_text_on_buf(self.buf, self.w, self.h, x, y, text, color, false);
     }
 
     pub fn draw_text_clipped(&mut self, x: i32, y: i32, max_chars: usize, text: &str, color: u32) {
@@ -242,29 +247,35 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn draw_window(&mut self, x: i32, y: i32, w: i32, h: i32, title: &str) {
-        // Soft layered drop shadow
+    pub fn draw_window(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        title: &str,
+        focused: bool,
+        resizable: bool,
+    ) {
         if self.shadow {
             self.fill_rect_alpha(x + 4, y + 4, w, h, 0x0000_0000, 96);
             self.fill_rect_alpha(x + 2, y + 2, w, h, 0x0000_0000, 64);
         }
-        // Main double-framed gradient body
         self.panel_box(x, y, w, h, true);
 
-        // Glossy gradient title bar (12px tall)
-        self.fill_vgrad(
-            x + 2,
-            y + 2,
-            w - 4,
-            11,
-            self.pal.title_top,
-            self.pal.title_bot,
-            246,
-        );
+        let (t_top, t_bot) = if focused {
+            (self.pal.title_top, self.pal.title_bot)
+        } else {
+            (self.pal.title_inactive_top, self.pal.title_inactive_bot)
+        };
+        self.fill_vgrad(x + 2, y + 2, w - 4, 11, t_top, t_bot, 246);
         self.hline(x + 2, y + 2, w - 4, self.pal.win_hi);
         self.hline(x + 1, y + 13, w - 2, self.pal.outer_border);
         self.hline(x + 2, y + 14, w - 4, self.pal.win_hi);
-        self.draw_text(x + 6, y + 4, title, self.pal.text);
+
+        let max_title_chars = ((w - 22) / CHAR_W).max(1) as usize;
+        let title_col = if focused { self.pal.text } else { self.pal.text_dim };
+        self.draw_text_clipped(x + 6, y + 4, max_title_chars, title, title_col);
 
         // Close button [X]
         let cx = x + w - 13;
@@ -274,6 +285,20 @@ impl<'a> Canvas<'a> {
         self.hline(cx + 1, cy + 1, 8, self.pal.win_hi);
         self.vline(cx + 1, cy + 1, 7, self.pal.win_hi);
         self.draw_text_flat(cx + 3, cy + 2, "X", self.pal.text);
+
+        // Subtle diagonal resize grip in bottom-right corner
+        if resizable {
+            let rx = x + w - 8;
+            let ry = y + h - 8;
+            for i in 0..5 {
+                self.put_pixel(rx + 5 - i, ry + 1 + i, self.pal.win_hi);
+                self.put_pixel(rx + 6 - i, ry + 1 + i, self.pal.win_lo);
+            }
+            for i in 0..3 {
+                self.put_pixel(rx + 5 - i, ry + 3 + i, self.pal.win_hi);
+                self.put_pixel(rx + 6 - i, ry + 3 + i, self.pal.win_lo);
+            }
+        }
     }
 
     pub fn draw_button(
