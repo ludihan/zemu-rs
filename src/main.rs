@@ -103,7 +103,7 @@ impl App {
             cfg.paths.buildbot_url.clone(),
             PathBuf::from(&cfg.paths.core_dir),
         );
-        let mut app = Self {
+        let app = Self {
             cli,
             cfg,
             window: None,
@@ -832,18 +832,26 @@ impl ApplicationHandler for App {
                     return;
                 }
 
-                if pressed && self.gui.visible {
+                if pressed && self.gui.visible && self.input.rebinding.is_none() {
                     match code {
+                        KeyCode::ArrowLeft if !self.gui.is_text_input_focused() => {
+                            self.gui.on_nav_key(-1, 0, false, &self.cfg, self.core.as_ref(), &self.downloader);
+                            return;
+                        }
+                        KeyCode::ArrowRight if !self.gui.is_text_input_focused() => {
+                            self.gui.on_nav_key(1, 0, false, &self.cfg, self.core.as_ref(), &self.downloader);
+                            return;
+                        }
                         KeyCode::ArrowUp => {
-                            self.gui.on_nav_key(-1, false, &self.downloader);
+                            self.gui.on_nav_key(0, -1, false, &self.cfg, self.core.as_ref(), &self.downloader);
                             return;
                         }
                         KeyCode::ArrowDown => {
-                            self.gui.on_nav_key(1, false, &self.downloader);
+                            self.gui.on_nav_key(0, 1, false, &self.cfg, self.core.as_ref(), &self.downloader);
                             return;
                         }
                         KeyCode::Enter if !self.modifiers.alt_key() => {
-                            self.gui.on_nav_key(0, true, &self.downloader);
+                            self.gui.on_nav_key(0, 0, true, &self.cfg, self.core.as_ref(), &self.downloader);
                             return;
                         }
                         _ => {}

@@ -49,6 +49,7 @@ enum MenuItem {
 pub struct GuiState {
     pub visible: bool,
     pub open_menu: Option<TopMenu>,
+    menu_kb_sel: usize,
     pub windows: Vec<GuiWindow>,
     drag_mode: DragMode,
 
@@ -112,6 +113,7 @@ impl GuiState {
         Self {
             visible: true,
             open_menu: None,
+            menu_kb_sel: 0,
             windows: Vec::new(),
             drag_mode: DragMode::None,
             gui_w: BASE_GUI_W,
@@ -228,8 +230,54 @@ impl GuiState {
         self.mouse_down = pressed;
     }
 
-    /// Keyboard navigation (Up/Down/Enter) inside the focused GUI list window.
-    pub fn on_nav_key(&mut self, dir: i32, activate: bool, downloader: &CoreDownloader) {
+    /// Keyboard navigation (←/→ top menu bar, ↑/↓ dropdown or list, Enter to activate).
+    pub fn on_nav_key(
+        &mut self,
+        dir_x: i32,
+        dir_y: i32,
+        activate: bool,
+        cfg: &Config,
+        core: Option<&LibretroCore>,
+        downloader: &CoreDownloader,
+    ) {
+        const MENUS: [TopMenu; 6] = [
+            TopMenu::Quick,
+            TopMenu::Game,
+            TopMenu::Config,
+            TopMenu::Cheat,
+            TopMenu::Netplay,
+            TopMenu::Misc,
+        ];
+
+        // If a dropdown menu is open, ←/→ switches menus, ↑/↓ moves highlight, Enter activates
+        if let Some(cur) = self.open_menu {
+            if dir_x != 0 {
+                let idx = MENUS.iter().position(|&m| m == cur).unwrap_or(0) as i32;
+                let next = (idx + dir_x).rem_euclid(MENUS.len() as i32) as usize;
+                self.open_menu = Some(MENUS[next]);
+                self.menu_kb_sel = 0;
+                return;
+            }
+            let count = self.dropdown_entry_count(cur, cfg);
+            if count > 0 {
+                if dir_y != 0 {
+                    self.menu_kb_sel =
+                        (self.menu_kb_sel as i32 + dir_y).rem_euclid(count as i32) as usize;
+                }
+                if activate {
+                    self.activate_dropdown_index(cur, self.menu_kb_sel, cfg, core, downloader);
+                }
+            }
+            return;
+        }
+
+        // Open GAME menu on ←/→ if no windows are open
+        if dir_x != 0 && self.windows.is_empty() {
+            self.open_menu = Some(TopMenu::Game);
+            self.menu_kb_sel = 0;
+            return;
+        }
+
         let Some(top) = self.windows.last().copied() else {
             return;
         };
@@ -239,9 +287,9 @@ impl GuiState {
                 if len == 0 {
                     return;
                 }
-                if dir != 0 {
+                if dir_y != 0 {
                     self.browser_file_sel =
-                        (self.browser_file_sel as i32 + dir).clamp(0, len as i32 - 1) as usize;
+                        (self.browser_file_sel as i32 + dir_y).clamp(0, len as i32 - 1) as usize;
                     if self.browser_file_sel < self.browser_file_scroll {
                         self.browser_file_scroll = self.browser_file_sel;
                     } else if self.browser_file_sel >= self.browser_file_scroll + 10 {
@@ -265,8 +313,8 @@ impl GuiState {
                 if filtered.is_empty() {
                     return;
                 }
-                if dir != 0 {
-                    self.dl_selected = (self.dl_selected as i32 + dir)
+                if dir_y != 0 {
+                    self.dl_selected = (self.dl_selected as i32 + dir_y)
                         .clamp(0, filtered.len() as i32 - 1) as usize;
                     if self.dl_selected < self.dl_scroll {
                         self.dl_scroll = self.dl_selected;
@@ -285,6 +333,87 @@ impl GuiState {
                     }
                 }
             }
+            _ => {}
+        }
+    }
+
+    fn dropdown_entry_count(&self, menu: TopMenu, cfg: &Config) -> usize {
+        match menu {
+            TopMenu::Quick => 1 + cfg.recent.len(),
+            TopMenu::Game => 10,
+            TopMenu::Config => 6,
+            TopMenu::Cheat => 2,
+            TopMenu::Netplay => 1,
+            TopMenu::Misc => 5,
+        }
+    }
+
+    fn activate_dropdown_index(
+        &mut self,
+        menu: TopMenu,
+        idx: usize,
+        cfg: &Config,
+        core: Option<&LibretroCore>,
+        downloader: &CoreDownloader,
+    ) {
+        self.open_menu = None;
+        if menu == TopMenu::Quick {
+            if idx == 0 {
+                self.pending_actions.push(GuiAction::ResumeGame);
+            } else if let Some(entry) = cfg.recent.get(idx - 1) {
+                self.pending_actions.push(GuiAction::LoadRecent(
+                    PathBuf::from(&entry.core_path),
+                    entry.rom_path.as_ref().map(PathBuf::from),
+                ));
+            }
+            return;
+        }
+        let ids: &[i32] = match menu {
+            TopMenu::Game => &[1, 2, 3, 4, 5, 46, 45, 6, 7, 8, 9],
+            TopMenu::Config => &[10, 11, 12, 13, 14, 15],
+            TopMenu::Cheat => &[20, 21],
+            TopMenu::Netplay => &[30],
+            TopMenu::Misc => &[40, 41, 42, 43, 44],
+            TopMenu::Quick => &[],
+        };
+        if let Some(&id) = ids.get(idx) {
+            self.dispatch_menu_id(id, cfg, core, downloader);
+        }
+    }
+
+    fn dispatch_menu_id(
+        &mut self,
+        id: i32,
+        cfg: &Config,
+        core: Option<&LibretroCore>,
+        downloader: &CoreDownloader,
+    ) {
+        match id {
+            1 => self.open_window(WindowKind::Load(LoadMode::Rom), cfg, core, downloader),
+            2 => self.open_window(WindowKind::Load(LoadMode::Core), cfg, core, downloader),
+            3 => self.open_window(WindowKind::CoreDownloader, cfg, core, downloader),
+            4 => self.pending_actions.push(GuiAction::ResumeGame),
+            5 => self.pending_actions.push(GuiAction::ResetGame),
+            6 => self.pending_actions.push(GuiAction::SaveState(self.state_slot)),
+            7 => self.pending_actions.push(GuiAction::LoadState(self.state_slot)),
+            8 => self.open_window(WindowKind::PickState, cfg, core, downloader),
+            9 => self.pending_actions.push(GuiAction::Quit),
+            10 => self.open_window(WindowKind::ConfigInput, cfg, core, downloader),
+            11 => self.open_window(WindowKind::ConfigVideo, cfg, core, downloader),
+            12 => self.open_window(WindowKind::ConfigSound, cfg, core, downloader),
+            13 => self.open_window(WindowKind::ConfigSpeed, cfg, core, downloader),
+            14 => self.open_window(WindowKind::ConfigPaths, cfg, core, downloader),
+            15 => self.open_window(WindowKind::ConfigOptions, cfg, core, downloader),
+            20 => self.open_window(WindowKind::CheatAdd, cfg, core, downloader),
+            21 => self.open_window(WindowKind::CheatBrowse, cfg, core, downloader),
+            30 => self.open_window(WindowKind::Netplay, cfg, core, downloader),
+            40 => self.open_window(WindowKind::CoreInfo, cfg, core, downloader),
+            41 => self.open_window(WindowKind::CoreOptions, cfg, core, downloader),
+            42 => self.open_window(WindowKind::MiscKeys, cfg, core, downloader),
+            43 => self.open_window(WindowKind::GuiOpt, cfg, core, downloader),
+            44 => self.open_window(WindowKind::About, cfg, core, downloader),
+            45 => self.pending_actions.push(GuiAction::UnloadCore),
+            46 => self.open_window(WindowKind::DiskControl, cfg, core, downloader),
             _ => {}
         }
     }
@@ -774,6 +903,7 @@ impl GuiState {
 
                 let mut clicked_item = false;
                 let mut cy = dy + 3;
+                let mut entry_idx = 0usize;
                 for it in &entries {
                     match it {
                         MenuItem::Sep => {
@@ -783,6 +913,9 @@ impl GuiState {
                         MenuItem::Entry(label, id) => {
                             let hov = point_in(self.mouse_x, self.mouse_y, dx + 2, cy, dw - 4, 10);
                             if hov {
+                                self.menu_kb_sel = entry_idx;
+                            }
+                            if hov || self.menu_kb_sel == entry_idx {
                                 c.fill_rect(dx + 2, cy, dw - 4, 10, c.pal.list_sel);
                             }
                             c.draw_text(dx + 6, cy + 2, label, c.pal.text);
@@ -790,134 +923,9 @@ impl GuiState {
                             if hov && self.mouse_clicked {
                                 clicked_item = true;
                                 self.open_menu = None;
-                                match *id {
-                                    1 => self.open_window(
-                                        WindowKind::Load(LoadMode::Rom),
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    2 => self.open_window(
-                                        WindowKind::Load(LoadMode::Core),
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    3 => self.open_window(
-                                        WindowKind::CoreDownloader,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    4 => self.pending_actions.push(GuiAction::ResumeGame),
-                                    5 => self.pending_actions.push(GuiAction::ResetGame),
-                                    6 => self
-                                        .pending_actions
-                                        .push(GuiAction::SaveState(self.state_slot)),
-                                    7 => self
-                                        .pending_actions
-                                        .push(GuiAction::LoadState(self.state_slot)),
-                                    8 => self.open_window(
-                                        WindowKind::PickState,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    9 => self.pending_actions.push(GuiAction::Quit),
-                                    10 => self.open_window(
-                                        WindowKind::ConfigInput,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    11 => self.open_window(
-                                        WindowKind::ConfigVideo,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    12 => self.open_window(
-                                        WindowKind::ConfigSound,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    13 => self.open_window(
-                                        WindowKind::ConfigSpeed,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    14 => self.open_window(
-                                        WindowKind::ConfigPaths,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    15 => self.open_window(
-                                        WindowKind::ConfigOptions,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    20 => self.open_window(
-                                        WindowKind::CheatAdd,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    21 => self.open_window(
-                                        WindowKind::CheatBrowse,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    30 => self.open_window(
-                                        WindowKind::Netplay,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    40 => self.open_window(
-                                        WindowKind::CoreInfo,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    41 => self.open_window(
-                                        WindowKind::CoreOptions,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    42 => self.open_window(
-                                        WindowKind::MiscKeys,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    43 => self.open_window(
-                                        WindowKind::GuiOpt,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    44 => self.open_window(
-                                        WindowKind::About,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    45 => self.pending_actions.push(GuiAction::UnloadCore),
-                                    46 => self.open_window(
-                                        WindowKind::DiskControl,
-                                        cfg,
-                                        core.as_ref(),
-                                        downloader,
-                                    ),
-                                    _ => {}
-                                }
+                                self.dispatch_menu_id(*id, cfg, core.as_ref(), downloader);
                             }
+                            entry_idx += 1;
                             cy += 10;
                         }
                     }
